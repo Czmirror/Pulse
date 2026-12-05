@@ -49,7 +49,7 @@ const BG_COLOR: Color = Color::srgb(0.014, 0.020, 0.064);
 const SURFACE: Color = Color::srgb(0.051, 0.064, 0.136);
 const SURFACE_HOVER: Color = Color::srgb(0.090, 0.115, 0.232);
 const BORDER: Color = Color::srgb(0.38, 0.42, 0.80);
-const INK: Color = Color::srgb(235.0 / 255.0, 250.0 / 255.0, 255.0 / 255.0);
+const INK: Color = Color::srgb(235.0 / 255.0, 250.0 / 255.0, 1.0);
 const MUTED: Color = Color::srgb(0.70, 0.75, 0.93);
 const ACCENT: Color = Color::srgb(0.21, 0.91, 1.0);
 const CYAN_GLOW: Color = Color::srgba(0.04, 0.79, 1.0, 0.33);
@@ -96,6 +96,7 @@ struct GameData {
     best_combo:  u32,
     time_left:   f32,
     pulse_timer: f32,
+    // ページを開いている間の記録を、GameMode::indexの順で保持する。
     high_scores: [u32; 2],
     mode: GameMode,
     rhythm: RhythmChart,
@@ -129,7 +130,12 @@ struct ComboDisplayFx {
 // ── Components ───────────────────────────────────────────────────────────────
 
 #[derive(Component)]
-struct Pulse { radius: f32, missed: bool, hit_at: Option<f32> }
+struct Pulse {
+    radius: f32,
+    missed: bool,
+    // リズム譜面の到達秒。CLASSICは従来の相対移動を使うためNoneとなる。
+    hit_at: Option<f32>,
+}
 
 #[derive(Component)]
 struct JudgmentText { timer: f32 }

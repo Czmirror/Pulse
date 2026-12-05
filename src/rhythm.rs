@@ -41,6 +41,7 @@ const FIRST_HIT_SECONDS: f32 = 1.2;
 const STEADY_END_STEP: usize = 20;
 const DOUBLES_END_STEP: usize = 40;
 const TOTAL_STEPS: usize = 71;
+const STEADY_PATTERN: [bool; 2] = [true, false];
 const DOUBLES_PATTERN: [bool; 8] = [true, false, true, true, false, false, true, false];
 const FINALE_PATTERN: [bool; 8] = [true, true, true, false, true, false, true, true];
 
@@ -66,7 +67,7 @@ impl RhythmChart {
             }
             self.next_step += 1;
             let active = if step < STEADY_END_STEP {
-                step % 2 == 0
+                STEADY_PATTERN[step % STEADY_PATTERN.len()]
             } else if step < DOUBLES_END_STEP {
                 DOUBLES_PATTERN[(step - STEADY_END_STEP) % DOUBLES_PATTERN.len()]
             } else {
@@ -128,6 +129,18 @@ mod tests {
             .map(|x| (x * 10.0).round() as i32)
             .collect();
         assert_eq!(opening, [12, 20, 28, 36]);
+        let doubles: Vec<_> = hits
+            .iter()
+            .filter(|x| **x >= 9.1 && **x < 12.3)
+            .map(|x| (x * 10.0).round() as i32)
+            .collect();
+        assert_eq!(doubles, [92, 100, 104, 116]);
+        let finale: Vec<_> = hits
+            .iter()
+            .filter(|x| **x >= 17.1 && **x < 20.3)
+            .map(|x| (x * 10.0).round() as i32)
+            .collect();
+        assert_eq!(finale, [172, 176, 180, 188, 196, 200]);
     }
 
     #[test]
