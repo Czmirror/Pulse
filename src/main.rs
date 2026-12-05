@@ -1,6 +1,9 @@
 //! Pulseの画面、リズム判定、スコアと画面遷移を管理する。
 
 mod audio;
+mod rhythm;
+
+use rhythm::{GameMode, RhythmChart};
 
 use audio::{AudioConfig, AudioPlugin, PlaySoundEffect, SetSfxVolume, SoundEffect};
 use bevy::{
@@ -93,7 +96,9 @@ struct GameData {
     best_combo:  u32,
     time_left:   f32,
     pulse_timer: f32,
-    high_score:  u32,
+    high_scores: [u32; 2],
+    mode: GameMode,
+    rhythm: RhythmChart,
 }
 
 impl GameData {
@@ -102,10 +107,12 @@ impl GameData {
     }
 
     fn reset(&mut self) {
-        let hs = self.high_score;
+        let high_scores = self.high_scores;
+        let mode = self.mode;
         *self = GameData {
             time_left: GAME_DURATION,
-            high_score: hs,
+            high_scores,
+            mode,
             ..default()
         };
     }
@@ -122,7 +129,7 @@ struct ComboDisplayFx {
 // ── Components ───────────────────────────────────────────────────────────────
 
 #[derive(Component)]
-struct Pulse { radius: f32, missed: bool }
+struct Pulse { radius: f32, missed: bool, hit_at: Option<f32> }
 
 #[derive(Component)]
 struct JudgmentText { timer: f32 }
@@ -137,6 +144,10 @@ struct JudgmentText { timer: f32 }
 #[derive(Component)] struct TargetRing;
 #[derive(Component)] struct RetryButton;
 #[derive(Component)] struct StartButton;
+#[derive(Component)] struct ModeButton(GameMode);
+#[derive(Component)] struct ModeDescription;
+#[derive(Component)] struct ModeText;
+#[derive(Component)] struct MenuButton;
 #[derive(Component)] struct MissFlashOverlay;
 
 // タイトル画面の SFX 音量スライダー
@@ -197,6 +208,7 @@ fn main() {
             Update,
             (
                 title_input,
+                mode_button_visual,
                 title_volume_slider,
                 update_volume_slider_display,
                 volume_slider_visual,
@@ -216,6 +228,7 @@ fn main() {
                 handle_input,
                 miss_check,
                 update_hud,
+                update_mode_text,
                 animate_combo_display,
                 update_judgment_texts,
             )
@@ -227,7 +240,7 @@ fn main() {
         .add_systems(OnExit(AppState::GameOver), despawn_with::<GameOverScreen>)
         .add_systems(
             Update,
-            (game_over_input, primary_button_visual::<RetryButton>).run_if(in_state(AppState::GameOver)),
+            (game_over_input, primary_button_visual::<RetryButton>, primary_button_visual::<MenuButton>).run_if(in_state(AppState::GameOver)),
         );
 
     #[cfg(target_arch = "wasm32")]
@@ -386,7 +399,7 @@ fn spawn_button<M: Component>(
 
 // ── Title ────────────────────────────────────────────────────────────────────
 
-fn setup_title(mut commands: Commands, config: Res<AudioConfig>, font: Res<DisplayFont>) {
+fn setup_title(mut commands: Commands, config: Res<AudioConfig>, font: Res<DisplayFont>, data: Res<GameData>) {
     commands
         .spawn((
             Node {
@@ -449,6 +462,23 @@ fn setup_title(mut commands: Commands, config: Res<AudioConfig>, font: Res<Displ
             p.spawn(Node {
                 width: Val::Percent(82.0),
                 max_width: Val::Px(340.0),
+                column_gap: Val::Px(SPACE_SM),
+                ..default()
+            }).with_children(|row| {
+                for mode in [GameMode::Classic, GameMode::Rhythm] {
+                    row.spawn(Node { flex_basis: Val::ZERO, flex_grow: 1.0, min_width: Val::ZERO, ..default() })
+                        .with_children(|cell| spawn_button(cell, mode.label(), &font, false, ModeButton(mode)));
+                }
+            });
+            p.spawn((
+                Text::new(data.mode.description()), font.at(LABEL_SIZE), TextColor(MUTED),
+                TextLayout::new_with_justify(JustifyText::Center),
+                Node { width: Val::Percent(82.0), max_width: Val::Px(340.0), ..default() },
+                ModeDescription,
+            ));
+            p.spawn(Node {
+                width: Val::Percent(82.0),
+                max_width: Val::Px(340.0),
                 margin: UiRect::top(Val::Px(SPACE_SM)),
                 ..default()
             })
@@ -459,7 +489,7 @@ fn setup_title(mut commands: Commands, config: Res<AudioConfig>, font: Res<Displ
                 flex_direction: FlexDirection::Row,
                 align_items: AlignItems::Center,
                 column_gap: Val::Px(SPACE_SM),
-                margin: UiRect::top(Val::Vh(7.0)),
+                margin: UiRect::top(Val::Vh(2.0)),
                 ..default()
             })
             .with_children(|row| {
@@ -529,23 +559,50 @@ fn setup_title(mut commands: Commands, config: Res<AudioConfig>, font: Res<Displ
 fn title_input(
     mouse: Res<ButtonInput<MouseButton>>,
     touch: Res<Touches>,
-    keys:  Res<ButtonInput<KeyCode>>,
-    // スライダーが押されているときはゲーム開始しない
+    keys: Res<ButtonInput<KeyCode>>,
     vol_slider: Query<&Interaction, With<VolumeSlider>>,
+    modes: Query<(&Interaction, &ModeButton)>,
     mut next: ResMut<NextState<AppState>>,
     mut data: ResMut<GameData>,
 ) {
-    if vol_slider.iter().any(|i| *i == Interaction::Pressed) {
+    let mut selecting = false;
+    for (interaction, button) in &modes {
+        if *interaction == Interaction::Pressed {
+            data.mode = button.0;
+            selecting = true;
+        }
+    }
+    if keys.just_pressed(KeyCode::Digit1) || keys.just_pressed(KeyCode::ArrowLeft) {
+        data.mode = GameMode::Classic;
+        selecting = true;
+    }
+    if keys.just_pressed(KeyCode::Digit2) || keys.just_pressed(KeyCode::ArrowRight) {
+        data.mode = GameMode::Rhythm;
+        selecting = true;
+    }
+    if selecting || vol_slider.iter().any(|i| *i == Interaction::Pressed) {
         return;
     }
-
-    if mouse.just_pressed(MouseButton::Left)
-        || touch.any_just_pressed()
-        || keys.just_pressed(KeyCode::Space)
-        || keys.just_pressed(KeyCode::Enter)
+    if mouse.just_pressed(MouseButton::Left) || touch.any_just_pressed()
+        || keys.just_pressed(KeyCode::Space) || keys.just_pressed(KeyCode::Enter)
     {
         data.reset();
         next.set(AppState::Playing);
+    }
+}
+
+fn mode_button_visual(
+    data: Res<GameData>,
+    mut buttons: Query<(&ModeButton, &Interaction, &mut BackgroundColor, &mut BorderColor)>,
+    mut description: Query<&mut Text, With<ModeDescription>>,
+) {
+    for (button, interaction, mut bg, mut border) in &mut buttons {
+        let selected = button.0 == data.mode;
+        bg.0 = if selected { RETRY_NORMAL } else if *interaction == Interaction::Hovered { SURFACE_HOVER } else { SURFACE };
+        border.0 = if selected { ACCENT } else { BORDER };
+    }
+    for mut text in &mut description {
+        **text = data.mode.description().into();
     }
 }
 
@@ -613,6 +670,7 @@ fn setup_game(
     mut materials: ResMut<Assets<ColorMaterial>>,
     mut combo_fx: ResMut<ComboDisplayFx>,
     font: Res<DisplayFont>,
+    data: Res<GameData>,
 ) {
     combo_fx.last_combo = 0;
     combo_fx.pulse_timer = 0.0;
@@ -656,6 +714,12 @@ fn setup_game(
                 BackgroundColor(Color::srgba(1.0, 0.2, 0.2, 0.0)),
                 ZIndex(1),
                 MissFlashOverlay,
+            ));
+            p.spawn((
+                Text::new(data.mode.label()), font.at(LABEL_SIZE), TextColor(MUTED),
+                BackgroundColor(BG_COLOR),
+                Node { position_type: PositionType::Absolute, bottom: Val::Px(SPACE_MD), ..default() },
+                ModeText,
             ));
             p.spawn((
                 Text::new("TIME LEFT"),
@@ -736,6 +800,13 @@ fn setup_game(
         });
 }
 
+fn update_mode_text(data: Res<GameData>, mut text: Query<&mut Text, With<ModeText>>) {
+    let label = if data.mode == GameMode::Rhythm {
+        RhythmChart::section(GAME_DURATION - data.time_left)
+    } else { data.mode.label() };
+    for mut t in &mut text { **t = label.into(); }
+}
+
 fn cleanup_game(
     mut commands: Commands,
     pulses:    Query<Entity, With<Pulse>>,
@@ -761,9 +832,8 @@ fn tick_timer(
     data.time_left -= time.delta_secs();
     if data.time_left <= 0.0 {
         data.time_left = 0.0;
-        if data.score > data.high_score {
-            data.high_score = data.score;
-        }
+        let mode = data.mode.index();
+        data.high_scores[mode] = data.high_scores[mode].max(data.score);
         next.set(AppState::GameOver);
     }
 }
@@ -775,27 +845,46 @@ fn spawn_pulses(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<ColorMaterial>>,
 ) {
-    data.pulse_timer -= time.delta_secs();
-    if data.pulse_timer <= 0.0 {
-        data.pulse_timer = PULSE_INTERVAL;
-        commands.spawn((
-            Mesh2d(meshes.add(annulus_mesh(PULSE_START_RADIUS, 3.5))),
-            MeshMaterial2d(materials.add(PULSE_COLOR)),
-            Transform::from_xyz(0.0, 0.0, 1.0),
-            Pulse { radius: PULSE_START_RADIUS, missed: false },
-        ));
+    if data.time_left <= 0.0 { return; }
+    if data.mode == GameMode::Rhythm {
+        let elapsed = GAME_DURATION - data.time_left;
+        let travel = (PULSE_START_RADIUS - TARGET_RADIUS) / PULSE_SPEED;
+        while let Some(hit_at) = data.rhythm.next_due(elapsed, travel) {
+            let radius = TARGET_RADIUS + (hit_at - elapsed) * PULSE_SPEED;
+            commands.spawn((
+                Mesh2d(meshes.add(annulus_mesh(radius.max(0.0), 3.5))),
+                MeshMaterial2d(materials.add(PULSE_COLOR)),
+                Transform::from_xyz(0.0, 0.0, 1.0),
+                Pulse { radius, missed: false, hit_at: Some(hit_at) },
+            ));
+        }
+    } else {
+        data.pulse_timer -= time.delta_secs();
+        if data.pulse_timer <= 0.0 {
+            data.pulse_timer = PULSE_INTERVAL;
+            commands.spawn((
+                Mesh2d(meshes.add(annulus_mesh(PULSE_START_RADIUS, 3.5))),
+                MeshMaterial2d(materials.add(PULSE_COLOR)),
+                Transform::from_xyz(0.0, 0.0, 1.0),
+                Pulse { radius: PULSE_START_RADIUS, missed: false, hit_at: None },
+            ));
+        }
     }
 }
 
 fn move_pulses(
     time: Res<Time>,
+    data: Res<GameData>,
     mut commands: Commands,
     mut pulses: Query<(Entity, &mut Pulse, &Mesh2d)>,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
     let dt = time.delta_secs();
     for (entity, mut pulse, mesh2d) in &mut pulses {
-        pulse.radius -= PULSE_SPEED * dt;
+        pulse.radius = match pulse.hit_at {
+            Some(hit_at) => TARGET_RADIUS + (hit_at - (GAME_DURATION - data.time_left)) * PULSE_SPEED,
+            None => pulse.radius - PULSE_SPEED * dt,
+        };
         if let Some(mesh) = meshes.get_mut(mesh2d.0.id()) {
             *mesh = annulus_mesh(pulse.radius.max(0.0), 3.5);
         }
@@ -1074,7 +1163,7 @@ fn setup_game_over(mut commands: Commands, data: Res<GameData>, font: Res<Displa
             GameOverScreen,
         ))
         .with_children(|p| {
-            p.spawn((Text::new("ROUND COMPLETE"), font.at(20.0), TextColor(ACCENT)));
+            p.spawn((Text::new(format!("{} / COMPLETE", data.mode.label())), font.at(20.0), TextColor(ACCENT)));
             p.spawn((
                 Node {
                     height: Val::Vh(24.0),
@@ -1098,7 +1187,7 @@ fn setup_game_over(mut commands: Commands, data: Res<GameData>, font: Res<Displa
                 ..default()
             })
             .with_children(|row| {
-                for (label, value) in [("Best combo", data.best_combo), ("High score", data.high_score)] {
+                for (label, value) in [("Best combo", data.best_combo), ("High score", data.high_scores[data.mode.index()])] {
                     row.spawn(Node {
                         width: Val::Percent(50.0),
                         flex_direction: FlexDirection::Column,
@@ -1122,6 +1211,7 @@ fn setup_game_over(mut commands: Commands, data: Res<GameData>, font: Res<Displa
             })
             .with_children(|row| {
                 spawn_button(row, "RETRY", &font, true, RetryButton);
+                spawn_button(row, "CHANGE MODE", &font, false, MenuButton);
 
                 #[cfg(target_arch = "wasm32")]
                 spawn_button(row, "SHARE ON X", &font, false, ShareButton);
@@ -1138,10 +1228,15 @@ fn setup_game_over(mut commands: Commands, data: Res<GameData>, font: Res<Displa
 fn game_over_input(
     keys:    Res<ButtonInput<KeyCode>>,
     retry_q: Query<&Interaction, (Changed<Interaction>, With<RetryButton>)>,
+    menu_q: Query<&Interaction, (Changed<Interaction>, With<MenuButton>)>,
     mut next: ResMut<NextState<AppState>>,
     mut data: ResMut<GameData>,
     mut ev_sfx: EventWriter<PlaySoundEffect>,
 ) {
+    if keys.just_pressed(KeyCode::Escape) || menu_q.iter().any(|i| *i == Interaction::Pressed) {
+        next.set(AppState::Title);
+        return;
+    }
     let retry = keys.just_pressed(KeyCode::Space)
         || keys.just_pressed(KeyCode::Enter)
         || retry_q.iter().any(|i| *i == Interaction::Pressed);
@@ -1172,7 +1267,7 @@ fn share_button_system(
 ) {
     for (interaction, mut bg) in &mut q {
         bg.0 = match interaction {
-            Interaction::Pressed => { open_tweet(data.score, data.best_combo); SHARE_PRESS }
+            Interaction::Pressed => { open_tweet(data.score, data.best_combo, data.mode); SHARE_PRESS }
             Interaction::Hovered => SHARE_HOVER,
             Interaction::None    => SHARE_NORMAL,
         };
@@ -1182,9 +1277,9 @@ fn share_button_system(
 // ── X (Twitter) share ─────────────────────────────────────────────────────────
 
 #[cfg(target_arch = "wasm32")]
-fn open_tweet(score: u32, best_combo: u32) {
+fn open_tweet(score: u32, best_combo: u32, mode: GameMode) {
     let text = format!(
-        "🎵 PULSE - Score: {score} / Max Combo: {best_combo}\nシンプルなリズムゲームに挑戦！\n{GAME_URL}\n#PULSE #ゲーム制作 #bevy"
+        "🎵 PULSE ({}) - Score: {score} / Max Combo: {best_combo}\nシンプルなリズムゲームに挑戦！\n{GAME_URL}\n#PULSE #ゲーム制作 #bevy", mode.label()
     );
     let url = format!(
         "https://twitter.com/intent/tweet?text={}",
