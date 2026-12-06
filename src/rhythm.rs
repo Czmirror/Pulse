@@ -7,6 +7,7 @@ pub enum GameMode {
     #[default]
     Classic,
     Rhythm,
+    Survival,
 }
 
 impl GameMode {
@@ -15,6 +16,7 @@ impl GameMode {
         match self {
             Self::Classic => 0,
             Self::Rhythm => 1,
+            Self::Survival => 2,
         }
     }
 
@@ -23,6 +25,7 @@ impl GameMode {
         match self {
             Self::Classic => "CLASSIC",
             Self::Rhythm => "RHYTHM",
+            Self::Survival => "SURVIVAL",
         }
     }
 
@@ -31,6 +34,7 @@ impl GameMode {
         match self {
             Self::Classic => "Steady pulses / 30 seconds",
             Self::Rhythm => "Follow the pattern / 30 seconds",
+            Self::Survival => "3 lives / survive the rising tempo",
         }
     }
 }

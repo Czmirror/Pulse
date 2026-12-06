@@ -2,6 +2,9 @@
 
 mod audio;
 mod rhythm;
+mod game_rules;
+
+use game_rules::{Round, Judgment, GOOD_WINDOW, PULSE_SPEED};
 
 use rhythm::{GameMode, RhythmChart};
 
@@ -15,17 +18,11 @@ use bevy::{
 
 // ── Constants ────────────────────────────────────────────────────────────────
 
-const GAME_DURATION: f32 = 30.0;
 
 const TARGET_RADIUS: f32 = 60.0;
 const TARGET_THICKNESS: f32 = 4.0;
 const PULSE_START_RADIUS: f32 = 260.0;
-const PULSE_SPEED: f32 = 220.0;
-const PULSE_INTERVAL: f32 = 1.2;
 
-const PERFECT_WINDOW: f32 = 10.0;
-const GOOD_WINDOW: f32 = 26.0;
-const MAX_COMBO_MULTIPLIER: u32 = 4;
 const COMBO_MILESTONE: u32 = 5;
 const COMBO_PULSE_DURATION: f32 = 0.24;
 const COMBO_BREAK_DURATION: f32 = 0.32;
@@ -89,35 +86,8 @@ enum AppState {
 
 // ── Resources ────────────────────────────────────────────────────────────────
 
-#[derive(Resource, Default)]
-struct GameData {
-    score:       u32,
-    combo:       u32,
-    best_combo:  u32,
-    time_left:   f32,
-    pulse_timer: f32,
-    // ページを開いている間の記録を、GameMode::indexの順で保持する。
-    high_scores: [u32; 2],
-    mode: GameMode,
-    rhythm: RhythmChart,
-}
-
-impl GameData {
-    fn combo_multiplier(&self) -> u32 {
-        (1 + self.combo / 5).min(MAX_COMBO_MULTIPLIER)
-    }
-
-    fn reset(&mut self) {
-        let high_scores = self.high_scores;
-        let mode = self.mode;
-        *self = GameData {
-            time_left: GAME_DURATION,
-            high_scores,
-            mode,
-            ..default()
-        };
-    }
-}
+#[derive(Resource, Default, Deref, DerefMut)]
+struct GameData(Round);
 
 #[derive(Resource, Default)]
 struct ComboDisplayFx {
@@ -135,6 +105,8 @@ struct Pulse {
     missed: bool,
     // リズム譜面の到達秒。CLASSICは従来の相対移動を使うためNoneとなる。
     hit_at: Option<f32>,
+    // 出現時に固定する半径単位/秒。サバイバルの加速は次のパルスから適用する。
+    speed: f32,
 }
 
 #[derive(Component)]
@@ -152,6 +124,8 @@ struct JudgmentText { timer: f32 }
 #[derive(Component)] struct StartButton;
 #[derive(Component)] struct ModeButton(GameMode);
 #[derive(Component)] struct ModeDescription;
+#[derive(Component)] struct RiskButton;
+#[derive(Component)] struct RiskButtonText;
 #[derive(Component)] struct ModeText;
 #[derive(Component)] struct MenuButton;
 #[derive(Component)] struct MissFlashOverlay;
@@ -233,6 +207,7 @@ fn main() {
                 move_pulses,
                 handle_input,
                 miss_check,
+                finish_round,
                 update_hud,
                 update_mode_text,
                 animate_combo_display,
@@ -365,7 +340,8 @@ fn glow(color: Color, blur: f32) -> BoxShadow {
 fn spawn_judgment_text(commands: &mut Commands, label: &str, color: Color) {
     commands.spawn((
         Text2d::new(label),
-        TextFont { font_size: 40.0, ..default() },
+        // 文字画像のサイズを固定し、拡縮はTransformで描画する。
+        TextFont { font_size: if label == "PERFECT" { 48.0 } else { 40.0 }, ..default() },
         TextColor(color),
         Transform::from_xyz(0.0, -188.0, 10.0),
         JudgmentText { timer: 0.8 },
@@ -422,9 +398,9 @@ fn setup_title(mut commands: Commands, config: Res<AudioConfig>, font: Res<Displ
         .with_children(|p| {
             p.spawn(Node {
                 width: Val::Percent(100.0),
-                height: Val::Vh(26.0),
-                min_height: Val::Px(90.0),
-                max_height: Val::Px(224.0),
+                height: Val::Vh(16.0),
+                min_height: Val::Px(70.0),
+                max_height: Val::Px(128.0),
                 align_items: AlignItems::Center,
                 justify_content: JustifyContent::Center,
                 ..default()
@@ -469,10 +445,12 @@ fn setup_title(mut commands: Commands, config: Res<AudioConfig>, font: Res<Displ
                 width: Val::Percent(82.0),
                 max_width: Val::Px(340.0),
                 column_gap: Val::Px(SPACE_SM),
+                row_gap: Val::Px(SPACE_SM),
+                flex_wrap: FlexWrap::Wrap,
                 ..default()
             }).with_children(|row| {
-                for mode in [GameMode::Classic, GameMode::Rhythm] {
-                    row.spawn(Node { flex_basis: Val::ZERO, flex_grow: 1.0, min_width: Val::ZERO, ..default() })
+                for mode in [GameMode::Classic, GameMode::Rhythm, GameMode::Survival] {
+                    row.spawn(Node { flex_basis: Val::Px(96.0), flex_grow: 1.0, min_width: Val::Px(96.0), ..default() })
                         .with_children(|cell| spawn_button(cell, mode.label(), &font, false, ModeButton(mode)));
                 }
             });
@@ -482,6 +460,19 @@ fn setup_title(mut commands: Commands, config: Res<AudioConfig>, font: Res<Displ
                 Node { width: Val::Percent(82.0), max_width: Val::Px(340.0), ..default() },
                 ModeDescription,
             ));
+            p.spawn(Node {
+                width: Val::Percent(82.0), max_width: Val::Px(340.0),
+                flex_direction: FlexDirection::Column, row_gap: Val::Px(SPACE_SM), ..default()
+            }).with_children(|row| {
+                row.spawn((Button, Node {
+                    width: Val::Percent(100.0), min_height: Val::Px(48.0),
+                    align_items: AlignItems::Center, justify_content: JustifyContent::Center,
+                    border: UiRect::all(Val::Px(2.0)), ..default()
+                }, BackgroundColor(SURFACE), BorderColor(BORDER), BorderRadius::all(Val::Px(8.0)), RiskButton))
+                    .with_child((Text::new("RISK: OFF"), font.at(BODY_SIZE), TextColor(INK), FocusPolicy::Pass, RiskButtonText));
+                row.spawn((Text::new("ON: Perfect only / 2x score"), font.at(LABEL_SIZE), TextColor(MUTED),
+                    TextLayout::new_with_justify(JustifyText::Center)));
+            });
             p.spawn(Node {
                 width: Val::Percent(82.0),
                 max_width: Val::Px(340.0),
@@ -568,6 +559,7 @@ fn title_input(
     keys: Res<ButtonInput<KeyCode>>,
     vol_slider: Query<&Interaction, With<VolumeSlider>>,
     modes: Query<(&Interaction, &ModeButton)>,
+    risk_button: Query<&Interaction, (Changed<Interaction>, With<RiskButton>)>,
     mut next: ResMut<NextState<AppState>>,
     mut data: ResMut<GameData>,
 ) {
@@ -586,6 +578,14 @@ fn title_input(
         data.mode = GameMode::Rhythm;
         selecting = true;
     }
+    if keys.just_pressed(KeyCode::Digit3) {
+        data.mode = GameMode::Survival;
+        selecting = true;
+    }
+    if keys.just_pressed(KeyCode::KeyR) || risk_button.iter().any(|i| *i == Interaction::Pressed) {
+        data.risk = !data.risk;
+        selecting = true;
+    }
     if selecting || vol_slider.iter().any(|i| *i == Interaction::Pressed) {
         return;
     }
@@ -599,13 +599,20 @@ fn title_input(
 
 fn mode_button_visual(
     data: Res<GameData>,
-    mut buttons: Query<(&ModeButton, &Interaction, &mut BackgroundColor, &mut BorderColor)>,
-    mut description: Query<&mut Text, With<ModeDescription>>,
+    mut buttons: Query<(&ModeButton, &Interaction, &mut BackgroundColor, &mut BorderColor), Without<RiskButton>>,
+    mut description: Query<&mut Text, (With<ModeDescription>, Without<RiskButtonText>)>,
+    mut risk_text: Query<&mut Text, (With<RiskButtonText>, Without<ModeDescription>)>,
+    mut risk_button: Query<(&mut BackgroundColor, &mut BorderColor), (With<RiskButton>, Without<ModeButton>)>,
 ) {
     for (button, interaction, mut bg, mut border) in &mut buttons {
         let selected = button.0 == data.mode;
         bg.0 = if selected { RETRY_NORMAL } else if *interaction == Interaction::Hovered { SURFACE_HOVER } else { SURFACE };
         border.0 = if selected { ACCENT } else { BORDER };
+    }
+    for mut text in &mut risk_text { **text = format!("RISK: {}", if data.risk { "ON" } else { "OFF" }); }
+    for (mut bg, mut border) in &mut risk_button {
+        bg.0 = if data.risk { RETRY_NORMAL } else { SURFACE };
+        border.0 = if data.risk { ACCENT } else { BORDER };
     }
     for mut text in &mut description {
         **text = data.mode.description().into();
@@ -725,10 +732,11 @@ fn setup_game(
                 Text::new(data.mode.label()), font.at(LABEL_SIZE), TextColor(MUTED),
                 BackgroundColor(BG_COLOR),
                 Node { position_type: PositionType::Absolute, bottom: Val::Px(SPACE_MD), ..default() },
+                TextLayout::new_with_justify(JustifyText::Center),
                 ModeText,
             ));
             p.spawn((
-                Text::new("TIME LEFT"),
+                Text::new(if data.mode == GameMode::Survival { "SURVIVED" } else { "TIME LEFT" }),
                 font.at(LABEL_SIZE),
                 TextColor(MUTED),
                 BackgroundColor(BG_COLOR),
@@ -740,7 +748,7 @@ fn setup_game(
                 },
             ));
             p.spawn((
-                Text::new("30.0"),
+                Text::new(if data.mode == GameMode::Survival { "0.0" } else { "30.0" }),
                 font.at(40.0),
                 TextColor(ACCENT),
                 BackgroundColor(BG_COLOR),
@@ -807,10 +815,13 @@ fn setup_game(
 }
 
 fn update_mode_text(data: Res<GameData>, mut text: Query<&mut Text, With<ModeText>>) {
-    let label = if data.mode == GameMode::Rhythm {
-        RhythmChart::section(GAME_DURATION - data.time_left)
-    } else { data.mode.label() };
-    for mut t in &mut text { **t = label.into(); }
+    let label = match data.mode {
+        GameMode::Rhythm => RhythmChart::section(data.elapsed).to_string(),
+        GameMode::Survival => format!("SURVIVAL / {} LIVES", data.lives),
+        GameMode::Classic => data.mode.label().to_string(),
+    };
+    let label = format!("{}\n{}", label, data.risk_label());
+    for mut t in &mut text { **t = label.clone(); }
 }
 
 fn cleanup_game(
@@ -835,13 +846,8 @@ fn tick_timer(
     mut data: ResMut<GameData>,
     mut next: ResMut<NextState<AppState>>,
 ) {
-    data.time_left -= time.delta_secs();
-    if data.time_left <= 0.0 {
-        data.time_left = 0.0;
-        let mode = data.mode.index();
-        data.high_scores[mode] = data.high_scores[mode].max(data.score);
-        next.set(AppState::GameOver);
-    }
+    data.tick(time.delta_secs());
+    if data.finished { next.set(AppState::GameOver); }
 }
 
 fn spawn_pulses(
@@ -851,9 +857,9 @@ fn spawn_pulses(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<ColorMaterial>>,
 ) {
-    if data.time_left <= 0.0 { return; }
+    if data.finished { return; }
     if data.mode == GameMode::Rhythm {
-        let elapsed = GAME_DURATION - data.time_left;
+        let elapsed = data.elapsed;
         let travel = (PULSE_START_RADIUS - TARGET_RADIUS) / PULSE_SPEED;
         while let Some(hit_at) = data.rhythm.next_due(elapsed, travel) {
             let radius = TARGET_RADIUS + (hit_at - elapsed) * PULSE_SPEED;
@@ -861,18 +867,19 @@ fn spawn_pulses(
                 Mesh2d(meshes.add(annulus_mesh(radius.max(0.0), 3.5))),
                 MeshMaterial2d(materials.add(PULSE_COLOR)),
                 Transform::from_xyz(0.0, 0.0, 1.0),
-                Pulse { radius, missed: false, hit_at: Some(hit_at) },
+                Pulse { radius, missed: false, hit_at: Some(hit_at), speed: PULSE_SPEED },
             ));
         }
     } else {
         data.pulse_timer -= time.delta_secs();
         if data.pulse_timer <= 0.0 {
-            data.pulse_timer = PULSE_INTERVAL;
+            data.pulse_timer += data.pulse_interval();
+            let speed = data.pulse_speed();
             commands.spawn((
                 Mesh2d(meshes.add(annulus_mesh(PULSE_START_RADIUS, 3.5))),
                 MeshMaterial2d(materials.add(PULSE_COLOR)),
                 Transform::from_xyz(0.0, 0.0, 1.0),
-                Pulse { radius: PULSE_START_RADIUS, missed: false, hit_at: None },
+                Pulse { radius: PULSE_START_RADIUS, missed: false, hit_at: None, speed },
             ));
         }
     }
@@ -888,13 +895,13 @@ fn move_pulses(
     let dt = time.delta_secs();
     for (entity, mut pulse, mesh2d) in &mut pulses {
         pulse.radius = match pulse.hit_at {
-            Some(hit_at) => TARGET_RADIUS + (hit_at - (GAME_DURATION - data.time_left)) * PULSE_SPEED,
-            None => pulse.radius - PULSE_SPEED * dt,
+            Some(hit_at) => TARGET_RADIUS + (hit_at - data.elapsed) * PULSE_SPEED,
+            None => pulse.radius - pulse.speed * dt,
         };
         if let Some(mesh) = meshes.get_mut(mesh2d.0.id()) {
             *mesh = annulus_mesh(pulse.radius.max(0.0), 3.5);
         }
-        if pulse.radius < TARGET_RADIUS - GOOD_WINDOW - 4.0 {
+        if pulse.missed && pulse.radius < TARGET_RADIUS - GOOD_WINDOW - 4.0 {
             commands.entity(entity).despawn_recursive();
         }
     }
@@ -913,7 +920,7 @@ fn handle_input(
         || touch.any_just_pressed()
         || keys.just_pressed(KeyCode::Space);
 
-    if !pressed { return; }
+    if !pressed || data.finished { return; }
 
     // 最もターゲットに近いパルスを探す
     let mut best: Option<(Entity, f32)> = None;
@@ -925,70 +932,57 @@ fn handle_input(
         }
     }
 
-    let (judgment, score_delta) = match best {
-        Some((entity, dist)) if dist <= PERFECT_WINDOW => {
-            if let Ok((_, mut p)) = pulses.get_mut(entity) { p.missed = true; }
-            commands.entity(entity).despawn_recursive();
-            ("PERFECT", 100u32)
-        }
+    let judgment = match best {
         Some((entity, dist)) if dist <= GOOD_WINDOW => {
+            let judgment = data.judge(dist);
             if let Ok((_, mut p)) = pulses.get_mut(entity) { p.missed = true; }
             commands.entity(entity).despawn_recursive();
-            ("GOOD", 50u32)
+            judgment
         }
         Some((entity, _)) => {
             if let Ok((_, mut p)) = pulses.get_mut(entity) {
-                if p.radius < TARGET_RADIUS - GOOD_WINDOW {
-                    p.missed = true;
-                }
+                if p.radius < TARGET_RADIUS - GOOD_WINDOW { p.missed = true; }
             }
-            ("MISS", 0u32)
+            Judgment::Miss
         }
-        None => ("MISS", 0u32),
+        None => Judgment::Miss,
     };
+    data.apply(judgment);
 
     let color = match judgment {
-        "PERFECT" => PERFECT_COLOR,
-        "GOOD"    => GOOD_COLOR,
+        Judgment::Perfect => PERFECT_COLOR,
+        Judgment::Good => GOOD_COLOR,
         _         => MISS_COLOR,
     };
 
-    if score_delta > 0 {
-        data.combo += 1;
-        if data.combo > data.best_combo { data.best_combo = data.combo; }
-        data.score += score_delta * data.combo_multiplier();
-
-        if judgment == "PERFECT" {
+    if judgment != Judgment::Miss {
+        if judgment == Judgment::Perfect {
             ev_sfx.send(PlaySoundEffect(SoundEffect::HitPerfect { combo: data.combo }));
-        } else {
-            ev_sfx.send(PlaySoundEffect(SoundEffect::HitGood { combo: data.combo }));
-        }
-
-        if data.combo % COMBO_MILESTONE == 0 {
-            ev_sfx.send(PlaySoundEffect(SoundEffect::Combo { combo: data.combo }));
-        }
-    } else {
-        data.combo = 0;
-        ev_sfx.send(PlaySoundEffect(SoundEffect::Miss));
-    }
-
-    spawn_judgment_text(&mut commands, judgment, color);
+        } else { ev_sfx.send(PlaySoundEffect(SoundEffect::HitGood { combo: data.combo })); }
+        if data.combo % COMBO_MILESTONE == 0 { ev_sfx.send(PlaySoundEffect(SoundEffect::Combo { combo: data.combo })); }
+    } else { ev_sfx.send(PlaySoundEffect(SoundEffect::Miss)); }
+    spawn_judgment_text(&mut commands, judgment.label(), color);
 }
 
 fn miss_check(
     mut pulses: Query<&mut Pulse>,
-    mut data:   ResMut<GameData>,
+    mut data: ResMut<GameData>,
     mut commands: Commands,
     mut ev_sfx: EventWriter<PlaySoundEffect>,
 ) {
     for mut pulse in &mut pulses {
+        if data.finished { break; }
         if !pulse.missed && pulse.radius < TARGET_RADIUS - GOOD_WINDOW {
             pulse.missed = true;
-            data.combo = 0;
+            data.apply(Judgment::Miss);
             ev_sfx.send(PlaySoundEffect(SoundEffect::Miss));
             spawn_judgment_text(&mut commands, "MISS", MISS_COLOR);
         }
     }
+}
+
+fn finish_round(data: Res<GameData>, mut next: ResMut<NextState<AppState>>) {
+    if data.finished { next.set(AppState::GameOver); }
 }
 
 fn animate_combo_display(
@@ -1061,13 +1055,14 @@ fn animate_combo_display(
         _ => 4.0,
     };
     let alpha = if combo_visible { base_color.to_srgba().alpha + pulse * 0.08 } else { 0.0 };
-    let font_size = if combo_visible { base_font_size + pulse * pulse_boost } else { base_font_size };
-    let sub_font_size = if combo_visible { 16.0 + combo_stage as f32 * 2.0 + pulse * 4.0 } else { 16.0 };
+    // フォントサイズごとの画像キャッシュが無制限に増えないよう、UI文字は整数pxへ丸める。
+    let font_size = (if combo_visible { base_font_size + pulse * pulse_boost } else { base_font_size }).round();
+    let sub_font_size = (if combo_visible { 16.0 + combo_stage as f32 * 2.0 + pulse * 4.0 } else { 16.0 }).round();
     let break_visible = combo_fx.break_timer > 0.0;
 
     for (mut font, mut color) in &mut combo_q {
         if break_visible {
-            font.font_size = 36.0 + break_pulse * 4.0;
+            font.font_size = (36.0 + break_pulse * 4.0).round();
             color.0 = Color::srgba(1.0, 0.34 + break_pulse * 0.20, 0.34 + break_pulse * 0.10, 0.78 * break_pulse);
         } else if combo_visible {
             font.font_size = font_size;
@@ -1129,22 +1124,22 @@ fn update_hud(
             **t = String::new();
         }
     }
-    for mut t in &mut timer_q { **t = format!("{:.1}", data.time_left.max(0.0)); }
+    for mut t in &mut timer_q { **t = format!("{:.1}", if data.mode == GameMode::Survival { data.elapsed } else { data.time_left.max(0.0) }); }
 }
 
 fn update_judgment_texts(
     time: Res<Time>,
     mut commands: Commands,
-    mut q: Query<(Entity, &mut JudgmentText, &mut Transform, &mut TextColor, &mut TextFont, &Text2d)>,
+    mut q: Query<(Entity, &mut JudgmentText, &mut Transform, &mut TextColor, &Text2d)>,
 ) {
-    for (entity, mut jt, mut transform, mut color, mut font, text) in &mut q {
+    for (entity, mut jt, mut transform, mut color, text) in &mut q {
         let is_perfect = text.0 == "PERFECT";
         let rise_speed = if is_perfect { 82.0 } else { 60.0 };
         let base_size = if is_perfect { 48.0 } else { 40.0 };
 
         jt.timer -= time.delta_secs();
         transform.translation.y += rise_speed * time.delta_secs();
-        font.font_size = base_size + (jt.timer / 0.8).clamp(0.0, 1.0) * if is_perfect { 8.0 } else { 4.0 };
+        transform.scale = Vec3::splat(1.0 + (jt.timer / 0.8).clamp(0.0, 1.0) * if is_perfect { 8.0 / base_size } else { 4.0 / base_size });
         let alpha = (jt.timer / 0.8).clamp(0.0, 1.0);
         let c = color.0.to_srgba();
         color.0 = Color::srgba(c.red, c.green, c.blue, alpha);
@@ -1169,10 +1164,13 @@ fn setup_game_over(mut commands: Commands, data: Res<GameData>, font: Res<Displa
             GameOverScreen,
         ))
         .with_children(|p| {
-            p.spawn((Text::new(format!("{} / COMPLETE", data.mode.label())), font.at(20.0), TextColor(ACCENT)));
+            p.spawn((Text::new(format!("{} / COMPLETE\n{}", data.mode.label(), data.risk_label())), font.at(LABEL_SIZE), TextColor(ACCENT), TextLayout::new_with_justify(JustifyText::Center)));
+            if data.mode == GameMode::Survival {
+                p.spawn((Text::new(format!("Survived {:.1}s", data.elapsed)), font.at(BODY_SIZE), TextColor(INK)));
+            }
             p.spawn((
                 Node {
-                    height: Val::Vh(24.0),
+                    height: Val::Vh(20.0),
                     max_height: Val::Px(208.0),
                     aspect_ratio: Some(1.0),
                     align_items: AlignItems::Center,
@@ -1193,7 +1191,7 @@ fn setup_game_over(mut commands: Commands, data: Res<GameData>, font: Res<Displa
                 ..default()
             })
             .with_children(|row| {
-                for (label, value) in [("Best combo", data.best_combo), ("High score", data.high_scores[data.mode.index()])] {
+                for (label, value) in [("Best combo", data.best_combo), ("High score", data.high_score())] {
                     row.spawn(Node {
                         width: Val::Percent(50.0),
                         flex_direction: FlexDirection::Column,
@@ -1273,7 +1271,7 @@ fn share_button_system(
 ) {
     for (interaction, mut bg) in &mut q {
         bg.0 = match interaction {
-            Interaction::Pressed => { open_tweet(data.score, data.best_combo, data.mode); SHARE_PRESS }
+            Interaction::Pressed => { open_tweet(&data); SHARE_PRESS }
             Interaction::Hovered => SHARE_HOVER,
             Interaction::None    => SHARE_NORMAL,
         };
@@ -1283,9 +1281,14 @@ fn share_button_system(
 // ── X (Twitter) share ─────────────────────────────────────────────────────────
 
 #[cfg(target_arch = "wasm32")]
-fn open_tweet(score: u32, best_combo: u32, mode: GameMode) {
+fn open_tweet(data: &Round) {
+    let score = data.score;
+    let best_combo = data.best_combo;
+    let mode = data.mode;
+    let setting = data.risk_label();
+    let survival = if mode == GameMode::Survival { format!(" / Survived {:.1}s", data.elapsed) } else { String::new() };
     let text = format!(
-        "🎵 PULSE ({}) - Score: {score} / Max Combo: {best_combo}\nシンプルなリズムゲームに挑戦！\n{GAME_URL}\n#PULSE #ゲーム制作 #bevy", mode.label()
+        "🎵 PULSE ({} / {setting}) - Score: {score} / Max Combo: {best_combo}{survival}\nシンプルなリズムゲームに挑戦！\n{GAME_URL}\n#PULSE #ゲーム制作 #bevy", mode.label()
     );
     let url = format!(
         "https://twitter.com/intent/tweet?text={}",
