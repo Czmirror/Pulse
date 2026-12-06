@@ -340,7 +340,8 @@ fn glow(color: Color, blur: f32) -> BoxShadow {
 fn spawn_judgment_text(commands: &mut Commands, label: &str, color: Color) {
     commands.spawn((
         Text2d::new(label),
-        TextFont { font_size: 40.0, ..default() },
+        // 文字画像のサイズを固定し、拡縮はTransformで描画する。
+        TextFont { font_size: if label == "PERFECT" { 48.0 } else { 40.0 }, ..default() },
         TextColor(color),
         Transform::from_xyz(0.0, -188.0, 10.0),
         JudgmentText { timer: 0.8 },
@@ -1054,13 +1055,14 @@ fn animate_combo_display(
         _ => 4.0,
     };
     let alpha = if combo_visible { base_color.to_srgba().alpha + pulse * 0.08 } else { 0.0 };
-    let font_size = if combo_visible { base_font_size + pulse * pulse_boost } else { base_font_size };
-    let sub_font_size = if combo_visible { 16.0 + combo_stage as f32 * 2.0 + pulse * 4.0 } else { 16.0 };
+    // フォントサイズごとの画像キャッシュが無制限に増えないよう、UI文字は整数pxへ丸める。
+    let font_size = (if combo_visible { base_font_size + pulse * pulse_boost } else { base_font_size }).round();
+    let sub_font_size = (if combo_visible { 16.0 + combo_stage as f32 * 2.0 + pulse * 4.0 } else { 16.0 }).round();
     let break_visible = combo_fx.break_timer > 0.0;
 
     for (mut font, mut color) in &mut combo_q {
         if break_visible {
-            font.font_size = 36.0 + break_pulse * 4.0;
+            font.font_size = (36.0 + break_pulse * 4.0).round();
             color.0 = Color::srgba(1.0, 0.34 + break_pulse * 0.20, 0.34 + break_pulse * 0.10, 0.78 * break_pulse);
         } else if combo_visible {
             font.font_size = font_size;
@@ -1128,16 +1130,16 @@ fn update_hud(
 fn update_judgment_texts(
     time: Res<Time>,
     mut commands: Commands,
-    mut q: Query<(Entity, &mut JudgmentText, &mut Transform, &mut TextColor, &mut TextFont, &Text2d)>,
+    mut q: Query<(Entity, &mut JudgmentText, &mut Transform, &mut TextColor, &Text2d)>,
 ) {
-    for (entity, mut jt, mut transform, mut color, mut font, text) in &mut q {
+    for (entity, mut jt, mut transform, mut color, text) in &mut q {
         let is_perfect = text.0 == "PERFECT";
         let rise_speed = if is_perfect { 82.0 } else { 60.0 };
         let base_size = if is_perfect { 48.0 } else { 40.0 };
 
         jt.timer -= time.delta_secs();
         transform.translation.y += rise_speed * time.delta_secs();
-        font.font_size = base_size + (jt.timer / 0.8).clamp(0.0, 1.0) * if is_perfect { 8.0 } else { 4.0 };
+        transform.scale = Vec3::splat(1.0 + (jt.timer / 0.8).clamp(0.0, 1.0) * if is_perfect { 8.0 / base_size } else { 4.0 / base_size });
         let alpha = (jt.timer / 0.8).clamp(0.0, 1.0);
         let c = color.0.to_srgba();
         color.0 = Color::srgba(c.red, c.green, c.blue, alpha);
