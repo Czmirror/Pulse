@@ -124,8 +124,6 @@ struct JudgmentText { timer: f32 }
 #[derive(Component)] struct StartButton;
 #[derive(Component)] struct ModeButton(GameMode);
 #[derive(Component)] struct ModeDescription;
-#[derive(Component)] struct RiskButton;
-#[derive(Component)] struct RiskButtonText;
 #[derive(Component)] struct ModeText;
 #[derive(Component)] struct MenuButton;
 #[derive(Component)] struct MissFlashOverlay;
@@ -461,19 +459,6 @@ fn setup_title(mut commands: Commands, config: Res<AudioConfig>, font: Res<Displ
                 ModeDescription,
             ));
             p.spawn(Node {
-                width: Val::Percent(82.0), max_width: Val::Px(340.0),
-                flex_direction: FlexDirection::Column, row_gap: Val::Px(SPACE_SM), ..default()
-            }).with_children(|row| {
-                row.spawn((Button, Node {
-                    width: Val::Percent(100.0), min_height: Val::Px(48.0),
-                    align_items: AlignItems::Center, justify_content: JustifyContent::Center,
-                    border: UiRect::all(Val::Px(2.0)), ..default()
-                }, BackgroundColor(SURFACE), BorderColor(BORDER), BorderRadius::all(Val::Px(8.0)), RiskButton))
-                    .with_child((Text::new("RISK: OFF"), font.at(BODY_SIZE), TextColor(INK), FocusPolicy::Pass, RiskButtonText));
-                row.spawn((Text::new("ON: Perfect only / 2x score"), font.at(LABEL_SIZE), TextColor(MUTED),
-                    TextLayout::new_with_justify(JustifyText::Center)));
-            });
-            p.spawn(Node {
                 width: Val::Percent(82.0),
                 max_width: Val::Px(340.0),
                 margin: UiRect::top(Val::Px(SPACE_SM)),
@@ -559,7 +544,6 @@ fn title_input(
     keys: Res<ButtonInput<KeyCode>>,
     vol_slider: Query<&Interaction, With<VolumeSlider>>,
     modes: Query<(&Interaction, &ModeButton)>,
-    risk_button: Query<&Interaction, (Changed<Interaction>, With<RiskButton>)>,
     mut next: ResMut<NextState<AppState>>,
     mut data: ResMut<GameData>,
 ) {
@@ -582,10 +566,6 @@ fn title_input(
         data.mode = GameMode::Survival;
         selecting = true;
     }
-    if keys.just_pressed(KeyCode::KeyR) || risk_button.iter().any(|i| *i == Interaction::Pressed) {
-        data.risk = !data.risk;
-        selecting = true;
-    }
     if selecting || vol_slider.iter().any(|i| *i == Interaction::Pressed) {
         return;
     }
@@ -599,20 +579,13 @@ fn title_input(
 
 fn mode_button_visual(
     data: Res<GameData>,
-    mut buttons: Query<(&ModeButton, &Interaction, &mut BackgroundColor, &mut BorderColor), Without<RiskButton>>,
-    mut description: Query<&mut Text, (With<ModeDescription>, Without<RiskButtonText>)>,
-    mut risk_text: Query<&mut Text, (With<RiskButtonText>, Without<ModeDescription>)>,
-    mut risk_button: Query<(&mut BackgroundColor, &mut BorderColor), (With<RiskButton>, Without<ModeButton>)>,
+    mut buttons: Query<(&ModeButton, &Interaction, &mut BackgroundColor, &mut BorderColor)>,
+    mut description: Query<&mut Text, With<ModeDescription>>,
 ) {
     for (button, interaction, mut bg, mut border) in &mut buttons {
         let selected = button.0 == data.mode;
         bg.0 = if selected { RETRY_NORMAL } else if *interaction == Interaction::Hovered { SURFACE_HOVER } else { SURFACE };
         border.0 = if selected { ACCENT } else { BORDER };
-    }
-    for mut text in &mut risk_text { **text = format!("RISK: {}", if data.risk { "ON" } else { "OFF" }); }
-    for (mut bg, mut border) in &mut risk_button {
-        bg.0 = if data.risk { RETRY_NORMAL } else { SURFACE };
-        border.0 = if data.risk { ACCENT } else { BORDER };
     }
     for mut text in &mut description {
         **text = data.mode.description().into();
@@ -820,7 +793,6 @@ fn update_mode_text(data: Res<GameData>, mut text: Query<&mut Text, With<ModeTex
         GameMode::Survival => format!("SURVIVAL / {} LIVES", data.lives),
         GameMode::Classic => data.mode.label().to_string(),
     };
-    let label = format!("{}\n{}", label, data.risk_label());
     for mut t in &mut text { **t = label.clone(); }
 }
 
@@ -1164,7 +1136,7 @@ fn setup_game_over(mut commands: Commands, data: Res<GameData>, font: Res<Displa
             GameOverScreen,
         ))
         .with_children(|p| {
-            p.spawn((Text::new(format!("{} / COMPLETE\n{}", data.mode.label(), data.risk_label())), font.at(LABEL_SIZE), TextColor(ACCENT), TextLayout::new_with_justify(JustifyText::Center)));
+            p.spawn((Text::new(format!("{} / COMPLETE", data.mode.label())), font.at(LABEL_SIZE), TextColor(ACCENT), TextLayout::new_with_justify(JustifyText::Center)));
             if data.mode == GameMode::Survival {
                 p.spawn((Text::new(format!("Survived {:.1}s", data.elapsed)), font.at(BODY_SIZE), TextColor(INK)));
             }
@@ -1285,10 +1257,9 @@ fn open_tweet(data: &Round) {
     let score = data.score;
     let best_combo = data.best_combo;
     let mode = data.mode;
-    let setting = data.risk_label();
     let survival = if mode == GameMode::Survival { format!(" / Survived {:.1}s", data.elapsed) } else { String::new() };
     let text = format!(
-        "🎵 PULSE ({} / {setting}) - Score: {score} / Max Combo: {best_combo}{survival}\nシンプルなリズムゲームに挑戦！\n{GAME_URL}\n#PULSE #ゲーム制作 #bevy", mode.label()
+        "🎵 PULSE ({}) - Score: {score} / Max Combo: {best_combo}{survival}\nシンプルなリズムゲームに挑戦！\n{GAME_URL}\n#PULSE #ゲーム制作 #bevy", mode.label()
     );
     let url = format!(
         "https://twitter.com/intent/tweet?text={}",

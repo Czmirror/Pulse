@@ -17,7 +17,7 @@ const MAX_SPEED_MULTIPLIER: f32 = 2.0;
 const INTERVAL_STEP: f32 = 0.08;
 const MIN_INTERVAL: f32 = 0.45;
 
-/// 半径差から決まる評価。RISKではGOODの距離もMISSになる。
+/// 全モード共通の半径差から決まる評価。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Judgment {
     Perfect,
@@ -36,7 +36,7 @@ impl Judgment {
     }
 }
 
-/// 1回のプレイ状態。resetではモード/設定/記録を残し、それ以外を初期化する。
+/// 1回のプレイ状態。resetではモード/記録を残し、それ以外を初期化する。
 #[derive(Default)]
 pub struct Round {
     pub score: u32,
@@ -46,20 +46,18 @@ pub struct Round {
     pub elapsed: f32,
     pub pulse_timer: f32,
     pub mode: GameMode,
-    pub risk: bool,
     pub lives: u8,
     pub finished: bool,
     pub rhythm: RhythmChart,
-    // ページを開いている間だけ、モード×RISKの有無で記録を保持する。
-    high_scores: [[u32; 2]; 3],
+    // ページを開いている間だけ、モード別に記録を保持する。
+    high_scores: [u32; 3],
 }
 
 impl Round {
-    /// 同じ選択/設定と全記録を保持し、新しいラウンドを開始する。
+    /// 同じモードと全記録を保持し、新しいラウンドを開始する。
     pub fn reset(&mut self) {
         *self = Self {
             mode: self.mode,
-            risk: self.risk,
             high_scores: self.high_scores,
             time_left: GAME_DURATION,
             lives: INITIAL_LIVES,
@@ -90,7 +88,7 @@ impl Round {
             Judgment::Miss
         } else if distance <= PERFECT_WINDOW {
             Judgment::Perfect
-        } else if !self.risk && distance <= GOOD_WINDOW {
+        } else if distance <= GOOD_WINDOW {
             Judgment::Good
         } else {
             Judgment::Miss
@@ -104,7 +102,7 @@ impl Round {
         }
         let base: u32 = match judgment {
             Judgment::Perfect => 100,
-            Judgment::Good if !self.risk => 50,
+            Judgment::Good => 50,
             _ => 0,
         };
         if base == 0 {
@@ -118,7 +116,7 @@ impl Round {
         } else {
             self.combo = self.combo.saturating_add(1);
             self.best_combo = self.best_combo.max(self.combo);
-            let reward = base * self.combo_multiplier() * if self.risk { 2 } else { 1 };
+            let reward = base * self.combo_multiplier();
             self.score = self.score.saturating_add(reward);
         }
     }
@@ -128,14 +126,14 @@ impl Round {
         (1 + self.combo / 5).min(MAX_COMBO_MULTIPLIER)
     }
 
-    /// 現在のモードと設定の最高点を返す。
+    /// 現在のモードの最高点を返す。
     pub fn high_score(&self) -> u32 {
-        self.high_scores[self.mode.index()][usize::from(self.risk)]
+        self.high_scores[self.mode.index()]
     }
 
     fn finish(&mut self) {
         self.finished = true;
-        let record = &mut self.high_scores[self.mode.index()][usize::from(self.risk)];
+        let record = &mut self.high_scores[self.mode.index()];
         *record = (*record).max(self.score);
     }
 
@@ -158,15 +156,6 @@ impl Round {
             (PULSE_INTERVAL - self.level() * INTERVAL_STEP).max(MIN_INTERVAL)
         } else {
             PULSE_INTERVAL
-        }
-    }
-
-    /// HUD/結果/共有で使う設定名を返す。
-    pub fn risk_label(&self) -> &'static str {
-        if self.risk {
-            "RISK ON / PERFECT x2"
-        } else {
-            "RISK OFF"
         }
     }
 }
