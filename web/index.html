@@ -57,6 +57,46 @@
       font: inherit;
       cursor: pointer;
     }
+    body { flex-direction: column; }
+    body.with-settings #game-stage {
+      height: min(calc(100dvh - 44px - env(safe-area-inset-bottom)), 217vw, 840px);
+    }
+    #privacy, #consent {
+      color: #eef3ff;
+      font: 16px/1.6 system-ui, sans-serif;
+    }
+    #privacy {
+      flex: none;
+      margin-bottom: env(safe-area-inset-bottom);
+      color: #a8eaff;
+      background: transparent;
+      border: none;
+      font-size: 14px;
+    }
+    #privacy, #consent button { min-height: 44px; cursor: pointer; }
+    button:focus-visible { outline: 2px solid #fff; outline-offset: -3px; }
+    #consent {
+      margin: auto;
+      width: min(92vw, 420px);
+      max-height: 90dvh;
+      padding: 20px;
+      border: 1px solid #465887;
+      border-radius: 16px;
+      background: #0d1229;
+      touch-action: pan-y;
+    }
+    #consent::backdrop { background: #020413cc; }
+    #consent h2 { font-size: 20px; }
+    #consent p { margin-top: 12px; }
+    #consent div { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 18px; }
+    #consent button {
+      flex: 1 0 7em;
+      border: 1px solid #72e8fa;
+      border-radius: 10px;
+      background: #10293d;
+      color: inherit;
+      font: inherit;
+    }
   </style>
 </head>
 <body>
@@ -70,6 +110,18 @@
     </div>
     <button type="button" id="retry-startup">Reload game</button>
   </div>
+  <button id="privacy" hidden aria-haspopup="dialog">アクセス解析の設定</button>
+  <dialog id="consent" aria-labelledby="consent-title" aria-describedby="consent-description">
+    <h2 id="consent-title">アクセス解析に協力しますか？</h2>
+    <p id="consent-description">閲覧数と訪問者数を集計するため、同意した場合のみ Google アナリティクスが Cookie を使い、ページの閲覧情報や端末情報を Google に送信します。</p>
+    <p>同意しなくても遊べます。画面下の「アクセス解析の設定」でいつでも変更できます。</p>
+    <p id="consent-state"></p>
+    <div>
+      <button id="decline" autofocus>同意しない</button>
+      <button id="accept">同意する</button>
+    </div>
+  </dialog>
+  <script async src="./analytics.js"></script>
   <script type="module">
     const errorMessage = document.getElementById("error-message");
     const retryButton = document.getElementById("retry-startup");

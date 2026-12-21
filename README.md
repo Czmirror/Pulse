@@ -52,10 +52,18 @@ python3 -m http.server 8080 --directory web
 
 画面表示に Inter Regular を使用しています。配布元は cosmic-text 0.12.1 に同梱された Inter で、ライセンスは [SIL Open Font License 1.1](assets/fonts/Inter-LICENSE) です。
 
-## 起動処理の検証
+## アクセス解析
 
-Node.js 22以上で、配信HTML内の起動処理を検証します。
+本番の `https://czmirror.github.io/Pulse/` とその `index.html` でのみ、同意後に Google アナリティクスを読み込みます。拒否または未選択でもプレイできます。選択はブラウザに保存し、画面下の「アクセス解析の設定」で変更できます。保存できない場合はそのページでのみ選択を適用します。
 
-    node --experimental-vm-modules --test tests/startup.test.cjs
+GA4 の Pulse Web では拡張計測をオフにします。表示回数と総ユーザー数は同意した訪問に限られ、ユーザー数はブラウザ単位の目安です。GA4 の標準のセッションなどは含まれます。タップや得点のイベントは追加しません。撤回後は送信を停止し、過去の集計は残ります。
+
+## 起動処理とアクセス解析の検証
+
+Node.js 22以上で、起動処理と同意によるタグの読み込み制御を検証します。
+
+    node --experimental-vm-modules --test tests/*.test.cjs
 
 ブラウザAPIとゲーム初期化をテスト用に置き換え、読み込み失敗時の案内と再読み込みを確認します。画面の描画とタッチ操作は別途確認が必要です。
+
+本番反映後は新しいブラウザ環境で、未選択・拒否時に Google タグへの通信がなく、同意後にページビューが1回だけ発生することを確認します。GA4 のリアルタイムでも受信を確認し、撤回して再読み込みした後に通信が止まることを確認します。
