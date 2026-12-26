@@ -233,8 +233,7 @@ fn main() {
                 tick_timer,
                 spawn_pulses,
                 move_pulses,
-                handle_input,
-                miss_check,
+                judge_pulses,
                 update_hud,
                 update_mode_text,
                 animate_combo_display,
@@ -970,7 +969,7 @@ fn move_pulses(
     }
 }
 
-fn handle_input(
+fn judge_pulses(
     mouse: Res<ButtonInput<MouseButton>>,
     touch: Res<Touches>,
     keys:  Res<ButtonInput<KeyCode>>,
@@ -979,42 +978,43 @@ fn handle_input(
     mut commands: Commands,
     mut ev_sfx: EventWriter<PlaySoundEffect>,
 ) {
+    // tick_timer が最高点を確定した後は、次の画面に切り替わるまで判定しない。
+    if data.time_left <= 0.0 { return; }
     let pressed = mouse.just_pressed(MouseButton::Left)
         || touch.any_just_pressed()
         || keys.just_pressed(KeyCode::Space);
 
-    if !pressed { return; }
-
-    // 最もターゲットに近いパルスを探す
+    // 1フレームで前の音を見送り、次の音に届く場合がある。先に全ての見送りを
+    // 確定してから最も近い1音に入力を適用し、古いコンボ倍率の持ち越しを防ぐ。
+    let mut missed = false;
     let mut best: Option<(Entity, f32)> = None;
-    for (entity, pulse) in &pulses {
-        if pulse.missed { continue; }
+    for (entity, mut pulse) in &mut pulses {
+        if pulse.radius < TARGET_RADIUS - GOOD_WINDOW {
+            if !pulse.missed {
+                pulse.missed = true;
+                missed = true;
+                data.combo = 0;
+                ev_sfx.send(PlaySoundEffect(SoundEffect::Miss));
+            }
+            if pulse.radius < TARGET_RADIUS - GOOD_WINDOW - 4.0 {
+                commands.entity(entity).despawn_recursive();
+            }
+            continue;
+        }
+        if !pressed { continue; }
         let dist = (pulse.radius - TARGET_RADIUS).abs();
-        if best.map_or(true, |(_, d)| dist < d) {
+        if dist <= GOOD_WINDOW && best.is_none_or(|(_, d)| dist < d) {
             best = Some((entity, dist));
         }
     }
 
-    let (judgment, score_delta) = match best {
-        Some((entity, dist)) if dist <= PERFECT_WINDOW => {
-            if let Ok((_, mut p)) = pulses.get_mut(entity) { p.missed = true; }
-            commands.entity(entity).despawn_recursive();
-            ("PERFECT", 100u32)
-        }
-        Some((entity, dist)) if dist <= GOOD_WINDOW => {
-            if let Ok((_, mut p)) = pulses.get_mut(entity) { p.missed = true; }
-            commands.entity(entity).despawn_recursive();
-            ("GOOD", 50u32)
-        }
-        Some((entity, _)) => {
-            if let Ok((_, mut p)) = pulses.get_mut(entity) {
-                if p.radius < TARGET_RADIUS - GOOD_WINDOW {
-                    p.missed = true;
-                }
-            }
-            ("MISS", 0u32)
-        }
-        None => ("MISS", 0u32),
+    let (judgment, score_delta) = if let Some((entity, dist)) = best {
+        commands.entity(entity).despawn_recursive();
+        if dist <= PERFECT_WINDOW { ("PERFECT", 100u32) } else { ("GOOD", 50u32) }
+    } else if pressed || missed {
+        ("MISS", 0u32)
+    } else {
+        return;
     };
 
     let color = match judgment {
@@ -1037,7 +1037,8 @@ fn handle_input(
         if data.combo % COMBO_MILESTONE == 0 {
             ev_sfx.send(PlaySoundEffect(SoundEffect::Combo { combo: data.combo }));
         }
-    } else {
+    } else if !missed {
+        // 見送りと遅い入力が同じフレームなら、ミス音はすでに再生済み。
         data.combo = 0;
         ev_sfx.send(PlaySoundEffect(SoundEffect::Miss));
     }
@@ -1045,60 +1046,95 @@ fn handle_input(
     spawn_judgment_text(&mut commands, judgment, color);
 }
 
-fn miss_check(
-    mut pulses: Query<(Entity, &mut Pulse)>,
-    mut data:   ResMut<GameData>,
-    mut commands: Commands,
-    mut ev_sfx: EventWriter<PlaySoundEffect>,
-) {
-    for (entity, mut pulse) in &mut pulses {
-        if !pulse.missed && pulse.radius < TARGET_RADIUS - GOOD_WINDOW {
-            pulse.missed = true;
-            data.combo = 0;
-            ev_sfx.send(PlaySoundEffect(SoundEffect::Miss));
-            spawn_judgment_text(&mut commands, "MISS", MISS_COLOR);
-        }
-        // 低fpsで判定線と消去線を同時に越えた場合も、必ず判定してから消す。
-        if pulse.radius < TARGET_RADIUS - GOOD_WINDOW - 4.0 {
-            commands.entity(entity).despawn_recursive();
-        }
+#[cfg(test)]
+mod judgment_tests {
+    use super::*;
+
+    // 描画や音声デバイスを使わず、本番の時計・譜面・移動・採点を順番に動かす。
+    fn game(mode: GameMode) -> App {
+        let mut app = App::new();
+        let mut data = GameData { mode, ..default() };
+        data.reset();
+        app.insert_resource(data)
+            .init_resource::<Time>()
+            .init_resource::<NextState<AppState>>()
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<ColorMaterial>>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<Touches>()
+            .add_event::<PlaySoundEffect>()
+            .add_systems(Update, (tick_timer, spawn_pulses, move_pulses, judge_pulses, update_judgment_texts).chain());
+        app
     }
-}
 
-#[test]
-fn slow_frames_still_break_the_combo_and_judge_every_note_once() {
-    let mut app = App::new();
-    let mut data = GameData { mode: GameMode::Rhythm, ..default() };
-    data.reset();
-    app.insert_resource(data)
-        .init_resource::<Time>()
-        .init_resource::<NextState<AppState>>()
-        .init_resource::<Assets<Mesh>>()
-        .init_resource::<Assets<ColorMaterial>>()
-        .init_resource::<ButtonInput<MouseButton>>()
-        .init_resource::<ButtonInput<KeyCode>>()
-        .init_resource::<Touches>()
-        .add_event::<PlaySoundEffect>()
-        .add_systems(Update, (tick_timer, spawn_pulses, move_pulses, handle_input, miss_check, update_judgment_texts).chain());
-
-    // 20fpsで冒頭の1音だけを打つ。2音目は半径38から27まで1フレームで進む。
-    let mut misses = 0;
-    for frame in 1..=600 {
+    fn step(app: &mut App, millis: u64, tap: bool) -> Vec<SoundEffect> {
         let world = app.world_mut();
-        world.resource_mut::<Time>().advance_by(std::time::Duration::from_millis(50));
+        world.resource_mut::<Time>().advance_by(std::time::Duration::from_millis(millis));
         let mut keys = world.resource_mut::<ButtonInput<KeyCode>>();
-        keys.clear();
-        if frame == 24 { keys.press(KeyCode::Space); }
+        keys.reset_all();
+        if tap { keys.press(KeyCode::Space); }
         app.update();
-        misses += app.world_mut().resource_mut::<Events<PlaySoundEffect>>()
-            .drain().filter(|event| matches!(event.0, SoundEffect::Miss)).count();
         let world = app.world_mut();
         assert!(world.query::<&JudgmentText>().iter(world).count() <= 1);
-        if frame == 24 { assert_eq!(app.world().resource::<GameData>().combo, 1); }
-        if frame == 43 { assert_eq!(app.world().resource::<GameData>().combo, 0); }
+        world.resource_mut::<Events<PlaySoundEffect>>().drain().map(|event| event.0).collect()
     }
-    assert_eq!(app.world().resource::<GameData>().score, 100);
-    assert_eq!(misses, 43);
+
+    #[test]
+    fn slow_frames_still_break_the_combo_and_judge_every_note_once() {
+        // 20fpsで冒頭の1音だけを打つ。2音目は半径38から27まで1フレームで進む。
+        let mut app = game(GameMode::Rhythm);
+        let mut misses = 0;
+        for frame in 1..=600 {
+            misses += step(&mut app, 50, frame == 24).iter()
+                .filter(|sfx| matches!(sfx, SoundEffect::Miss)).count();
+            if frame == 24 { assert_eq!(app.world().resource::<GameData>().combo, 1); }
+            if frame == 43 { assert_eq!(app.world().resource::<GameData>().combo, 0); }
+        }
+        assert_eq!(app.world().resource::<GameData>().score, 100);
+        assert_eq!(misses, 43);
+    }
+
+    #[test]
+    fn skipped_beat_breaks_combo_before_the_next_hit() {
+        let mut app = game(GameMode::Rhythm);
+        // 6.8、7.6、8.4、9.2秒で成功。10.10秒から10.30秒へ飛ぶ。
+        for frame in 1..=202 {
+            step(&mut app, 50, matches!(frame, 136 | 152 | 168 | 184));
+        }
+        assert_eq!(app.world().resource::<GameData>().combo, 4);
+        let sounds = step(&mut app, 200, true);
+        let data = app.world().resource::<GameData>();
+        assert_eq!((data.score, data.combo, data.best_combo), (450, 1, 4));
+        assert!(matches!(sounds.as_slice(), [SoundEffect::Miss, SoundEffect::HitGood { combo: 1 }]));
+    }
+
+    #[test]
+    fn late_tap_only_misses_once_and_expired_round_is_silent() {
+        let mut app = game(GameMode::Rhythm);
+        for _ in 0..26 { step(&mut app, 50, false); }
+        assert!(matches!(step(&mut app, 50, true).as_slice(), [SoundEffect::Miss]));
+        for _ in 27..599 { step(&mut app, 50, false); }
+        assert!(step(&mut app, 100, true).is_empty());
+        let data = app.world().resource::<GameData>();
+        assert_eq!(data.time_left, 0.0);
+        assert_eq!(data.score, data.high_scores[data.mode.index()]);
+    }
+
+    #[test]
+    fn classic_cannot_score_on_the_expiry_frame() {
+        let mut app = game(GameMode::Classic);
+        // 16ms刻みでは時間切れのフレームに最後のリングがGOODの範囲に入る。
+        for _ in 1..1875 { step(&mut app, 16, false); }
+        assert!(app.world().resource::<GameData>().time_left > 0.0);
+        assert!(step(&mut app, 16, true).is_empty());
+        let world = app.world_mut();
+        assert!(world.query::<&Pulse>().iter(world)
+            .any(|pulse| (pulse.radius - TARGET_RADIUS).abs() <= GOOD_WINDOW));
+        let data = world.resource::<GameData>();
+        assert_eq!(data.time_left, 0.0);
+        assert_eq!((data.score, data.high_scores[data.mode.index()]), (0, 0));
+    }
 }
 
 fn animate_combo_display(
