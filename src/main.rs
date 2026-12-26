@@ -1,8 +1,11 @@
-//! Pulseの画面、リズム判定、スコアと画面遷移を管理する。
+//! Pulse の Bevy アプリを起動し、入力と描画をラウンドの進行に接続する。
+//! 移動は秒単位で扱い、採点と終了判定は Round、音の再生は audio に委ねる。
 
 mod audio;
+mod game_rules;
 mod rhythm;
 
+use game_rules::{Judgment, Round, GOOD_WINDOW, INITIAL_LIVES, PULSE_SPEED};
 use rhythm::{GameMode, RhythmChart};
 
 use audio::{AudioConfig, AudioPlugin, PlaySoundEffect, SetSfxVolume, SoundEffect};
@@ -15,22 +18,15 @@ use bevy::{
 
 // ── Constants ────────────────────────────────────────────────────────────────
 
-const GAME_DURATION: f32 = 30.0;
-
 const TARGET_RADIUS: f32 = 60.0;
 const TARGET_THICKNESS: f32 = 4.0;
 const PULSE_START_RADIUS: f32 = 260.0;
-const PULSE_SPEED: f32 = 220.0;
-const PULSE_INTERVAL: f32 = 1.2;
 
-const PERFECT_WINDOW: f32 = 10.0;
-const GOOD_WINDOW: f32 = 26.0;
-const MAX_COMBO_MULTIPLIER: u32 = 4;
 const COMBO_MILESTONE: u32 = 5;
 const COMBO_PULSE_DURATION: f32 = 0.24;
 const COMBO_BREAK_DURATION: f32 = 0.32;
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", test))]
 const GAME_URL: &str = "https://czmirror.github.io/Pulse/";
 
 // リングの座標系は480pxの正方形を基準にする。
@@ -65,6 +61,12 @@ const PRIMARY_HOVER: Color = Color::srgb(0.55, 0.96, 1.0);
 const PRIMARY_PRESS: Color = Color::srgb(0.15, 0.74, 0.85);
 const SELECTED: Color = Color::srgb(0.18, 0.19, 0.45);
 const VIOLET: Color = Color::srgb(0.72, 0.69, 1.0);
+// 3つのモード名を320px幅でも1行に収めるための仮の表示幅。
+const TITLE_WIDTH: Val = Val::Percent(92.0);
+const PANEL_LIMIT: Val = Val::Px(360.0);
+const CORAL: Color = Color::srgb(1.0, 0.54, 0.64);
+const CORAL_GLOW: Color = Color::srgba(1.0, 0.23, 0.41, 0.40);
+const SURVIVAL_SELECTED: Color = Color::srgb(0.32, 0.105, 0.22);
 
 // 操作領域はボタンと同じ高さを確保し、中央の細い線だけを音量の目盛りにする。
 const VOL_TRACK_HEIGHT: f32 = 8.0;
@@ -89,35 +91,8 @@ enum AppState {
 
 // ── Resources ────────────────────────────────────────────────────────────────
 
-#[derive(Resource, Default)]
-struct GameData {
-    score:       u32,
-    combo:       u32,
-    best_combo:  u32,
-    time_left:   f32,
-    pulse_timer: f32,
-    // ページを開いている間の記録を、GameMode::indexの順で保持する。
-    high_scores: [u32; 2],
-    mode: GameMode,
-    rhythm: RhythmChart,
-}
-
-impl GameData {
-    fn combo_multiplier(&self) -> u32 {
-        (1 + self.combo / 5).min(MAX_COMBO_MULTIPLIER)
-    }
-
-    fn reset(&mut self) {
-        let high_scores = self.high_scores;
-        let mode = self.mode;
-        *self = GameData {
-            time_left: GAME_DURATION,
-            high_scores,
-            mode,
-            ..default()
-        };
-    }
-}
+#[derive(Resource, Default, Deref, DerefMut)]
+struct GameData(Round);
 
 #[derive(Resource, Default)]
 struct ComboDisplayFx {
@@ -133,8 +108,10 @@ struct ComboDisplayFx {
 struct Pulse {
     radius: f32,
     missed: bool,
-    // リズム譜面の到達秒。CLASSICは従来の相対移動を使うためNoneとなる。
+    // ラウンド開始からの到達秒。CLASSICは従来の相対移動を使うためNoneとなる。
     hit_at: Option<f32>,
+    // 出現時に固定する半径単位/秒。サバイバルの加速は次のパルスから適用する。
+    speed: f32,
 }
 
 #[derive(Component)]
@@ -154,6 +131,7 @@ struct JudgmentText { timer: f32 }
 #[derive(Component)] struct ModeButton(GameMode);
 #[derive(Component)] struct ModeDescription;
 #[derive(Component)] struct ModeText;
+#[derive(Component)] struct LifeSegment(u8);
 #[derive(Component)] struct MenuButton;
 #[derive(Component)] struct MissFlashOverlay;
 
@@ -234,6 +212,7 @@ fn main() {
                 spawn_pulses,
                 move_pulses,
                 judge_pulses,
+                finish_round,
                 update_hud,
                 update_mode_text,
                 animate_combo_display,
@@ -392,7 +371,7 @@ fn spawn_button<M: Component>(
     let primary = matches!(style, ButtonStyle::Primary);
     let (bg, border, ink, size) = match style {
         ButtonStyle::Primary => (ACCENT, ACCENT, BG_COLOR, 21.0),
-        ButtonStyle::Mode => (SURFACE, BORDER, INK, BODY_SIZE),
+        ButtonStyle::Mode => (SURFACE, BORDER, INK, LABEL_SIZE),
         ButtonStyle::Secondary => (SURFACE, BORDER, INK, LABEL_SIZE),
     };
     let mut button = parent
@@ -514,12 +493,12 @@ fn setup_title(mut commands: Commands, config: Res<AudioConfig>, font: Res<Displ
                 TextLayout::new_with_justify(JustifyText::Center),
             ));
             p.spawn(Node {
-                width: Val::Percent(82.0),
-                max_width: Val::Px(340.0),
+                width: TITLE_WIDTH,
+                max_width: PANEL_LIMIT,
                 column_gap: Val::Px(SPACE_SM),
                 ..default()
             }).with_children(|row| {
-                for mode in [GameMode::Classic, GameMode::Rhythm] {
+                for mode in [GameMode::Classic, GameMode::Rhythm, GameMode::Survival] {
                     row.spawn(Node { flex_basis: Val::ZERO, flex_grow: 1.0, min_width: Val::ZERO, ..default() })
                         .with_children(|cell| spawn_button(cell, mode.label(), &font, ButtonStyle::Mode, ModeButton(mode)));
                 }
@@ -527,12 +506,12 @@ fn setup_title(mut commands: Commands, config: Res<AudioConfig>, font: Res<Displ
             p.spawn((
                 Text::new(data.mode.description()), font.at(LABEL_SIZE), TextColor(VIOLET),
                 TextLayout::new_with_justify(JustifyText::Center),
-                Node { width: Val::Percent(82.0), max_width: Val::Px(340.0), ..default() },
+                Node { width: TITLE_WIDTH, max_width: PANEL_LIMIT, ..default() },
                 ModeDescription,
             ));
             p.spawn(Node {
-                width: Val::Percent(82.0),
-                max_width: Val::Px(340.0),
+                width: TITLE_WIDTH,
+                max_width: PANEL_LIMIT,
                 margin: UiRect::top(Val::Px(SPACE_SM)),
                 ..default()
             })
@@ -547,8 +526,8 @@ fn spawn_volume_row(parent: &mut ChildBuilder, font: &DisplayFont, volume: f32) 
     parent
         .spawn((
             Node {
-                width: Val::Percent(82.0),
-                max_width: Val::Px(340.0),
+                width: TITLE_WIDTH,
+                max_width: PANEL_LIMIT,
                 min_height: Val::Px(CONTROL_HEIGHT),
                 align_items: AlignItems::Center,
                 column_gap: Val::Px(SPACE_SM),
@@ -656,6 +635,10 @@ fn title_input(
         data.mode = GameMode::Rhythm;
         selecting = true;
     }
+    if keys.just_pressed(KeyCode::Digit3) {
+        data.mode = GameMode::Survival;
+        selecting = true;
+    }
     if selecting || volume_row.iter().any(|i| *i == Interaction::Pressed) {
         return;
     }
@@ -670,16 +653,22 @@ fn title_input(
 fn mode_button_visual(
     data: Res<GameData>,
     mut buttons: Query<(&ModeButton, &Interaction, &mut BackgroundColor, &mut BorderColor, &mut Node)>,
-    mut description: Query<&mut Text, With<ModeDescription>>,
+    mut description: Query<(&mut Text, &mut TextColor), With<ModeDescription>>,
 ) {
+    let (fill, accent) = if data.mode == GameMode::Survival {
+        (SURVIVAL_SELECTED, CORAL)
+    } else {
+        (SELECTED, VIOLET)
+    };
     for (button, interaction, mut bg, mut border, mut node) in &mut buttons {
         let selected = button.0 == data.mode;
-        bg.0 = if selected { SELECTED } else if *interaction == Interaction::Hovered { SURFACE_HOVER } else { SURFACE };
-        border.0 = if selected { VIOLET } else { BORDER };
+        bg.0 = if selected { fill } else if *interaction == Interaction::Hovered { SURFACE_HOVER } else { SURFACE };
+        border.0 = if selected { accent } else { BORDER };
         let underline = Val::Px(if selected { 4.0 } else { 1.0 });
         if node.border.bottom != underline { node.border.bottom = underline; }
     }
-    for mut text in &mut description {
+    for (mut text, mut color) in &mut description {
+        if color.0 != accent { color.0 = accent; }
         if text.as_str() != data.mode.description() {
             **text = data.mode.description().into();
         }
@@ -792,14 +781,18 @@ fn setup_game(
                 ZIndex(1),
                 MissFlashOverlay,
             ));
+            if data.mode == GameMode::Survival {
+                spawn_lives(p, &font);
+            } else {
+                p.spawn((
+                    Text::new(data.mode.label()), font.at(LABEL_SIZE), TextColor(VIOLET),
+                    BackgroundColor(BG_COLOR),
+                    Node { position_type: PositionType::Absolute, bottom: Val::Px(SPACE_MD), ..default() },
+                    ModeText,
+                ));
+            }
             p.spawn((
-                Text::new(data.mode.label()), font.at(LABEL_SIZE), TextColor(VIOLET),
-                BackgroundColor(BG_COLOR),
-                Node { position_type: PositionType::Absolute, bottom: Val::Px(SPACE_MD), ..default() },
-                ModeText,
-            ));
-            p.spawn((
-                Text::new("TIME LEFT"),
+                Text::new(if data.mode == GameMode::Survival { "SURVIVED" } else { "TIME LEFT" }),
                 font.at(LABEL_SIZE),
                 TextColor(MUTED),
                 BackgroundColor(BG_COLOR),
@@ -811,7 +804,7 @@ fn setup_game(
                 },
             ));
             p.spawn((
-                Text::new("30.0"),
+                Text::new(""),
                 font.at(40.0),
                 TextColor(ACCENT),
                 BackgroundColor(BG_COLOR),
@@ -877,10 +870,61 @@ fn setup_game(
         });
 }
 
-fn update_mode_text(data: Res<GameData>, mut text: Query<&mut Text, With<ModeText>>) {
-    let label = if data.mode == GameMode::Rhythm {
-        RhythmChart::section(GAME_DURATION - data.time_left)
-    } else { data.mode.label() };
+// ライフは点灯数と文字の両方で示す。判定文字の移動範囲を避けて画面下に固定する。
+fn spawn_lives(parent: &mut ChildBuilder, font: &DisplayFont) {
+    parent.spawn((
+        Node {
+            position_type: PositionType::Absolute,
+            bottom: Val::Px(SPACE_SM),
+            padding: UiRect::axes(Val::Px(SPACE_MD), Val::Px(4.0)),
+            column_gap: Val::Px(SPACE_MD),
+            align_items: AlignItems::Center,
+            ..default()
+        },
+        BackgroundColor(SURFACE),
+        BorderRadius::MAX,
+    )).with_children(|row| {
+        row.spawn((Text::new(GameMode::Survival.label()), font.at(LABEL_SIZE), TextColor(INK)));
+        row.spawn(Node { column_gap: Val::Px(4.0), ..default() }).with_children(|meter| {
+            for index in 0..INITIAL_LIVES {
+                meter.spawn((
+                    Node { width: Val::Px(20.0), height: Val::Px(SPACE_SM), ..default() },
+                    BackgroundColor(CORAL),
+                    BorderRadius::MAX,
+                    glow(CORAL_GLOW, SPACE_SM),
+                    LifeSegment(index),
+                ));
+            }
+        });
+        row.spawn((Text::new(""), font.at(LABEL_SIZE), TextColor(CORAL), ModeText));
+    });
+}
+
+fn update_mode_text(
+    data: Res<GameData>,
+    mut text: Query<&mut Text, With<ModeText>>,
+    mut segments: Query<(&LifeSegment, &mut BackgroundColor, &mut BoxShadow)>,
+) {
+    let label = match data.mode {
+        GameMode::Rhythm => RhythmChart::section(data.elapsed),
+        GameMode::Classic => data.mode.label(),
+        GameMode::Survival => {
+            for (segment, mut fill, mut shadow) in &mut segments {
+                let active = segment.0 < data.lives;
+                let color = if active { CORAL } else { BORDER };
+                if fill.0 != color {
+                    fill.0 = color;
+                    shadow.color = if active { CORAL_GLOW } else { Color::NONE };
+                }
+            }
+            for mut t in &mut text {
+                let lives = if data.lives == 1 { "LIFE" } else { "LIVES" };
+                let label = format!("{} {lives}", data.lives);
+                if t.as_str() != label { **t = label; }
+            }
+            return;
+        }
+    };
     for mut t in &mut text {
         if t.as_str() != label { **t = label.into(); }
     }
@@ -903,18 +947,8 @@ fn cleanup_game(
 
 // ── Game systems ─────────────────────────────────────────────────────────────
 
-fn tick_timer(
-    time: Res<Time>,
-    mut data: ResMut<GameData>,
-    mut next: ResMut<NextState<AppState>>,
-) {
-    data.time_left -= time.delta_secs();
-    if data.time_left <= 0.0 {
-        data.time_left = 0.0;
-        let mode = data.mode.index();
-        data.high_scores[mode] = data.high_scores[mode].max(data.score);
-        next.set(AppState::GameOver);
-    }
+fn tick_timer(time: Res<Time>, mut data: ResMut<GameData>) {
+    data.tick(time.delta_secs());
 }
 
 fn spawn_pulses(
@@ -924,9 +958,9 @@ fn spawn_pulses(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<ColorMaterial>>,
 ) {
-    if data.time_left <= 0.0 { return; }
+    if data.finished { return; }
     if data.mode == GameMode::Rhythm {
-        let elapsed = GAME_DURATION - data.time_left;
+        let elapsed = data.elapsed;
         let travel = (PULSE_START_RADIUS - TARGET_RADIUS) / PULSE_SPEED;
         while let Some(hit_at) = data.rhythm.next_due(elapsed, travel) {
             let radius = TARGET_RADIUS + (hit_at - elapsed) * PULSE_SPEED;
@@ -934,18 +968,28 @@ fn spawn_pulses(
                 Mesh2d(meshes.add(annulus_mesh(radius.max(0.0), 3.5))),
                 MeshMaterial2d(materials.add(PULSE_COLOR)),
                 Transform::from_xyz(0.0, 0.0, 1.0),
-                Pulse { radius, missed: false, hit_at: Some(hit_at) },
+                Pulse { radius, missed: false, hit_at: Some(hit_at), speed: PULSE_SPEED },
             ));
         }
     } else {
         data.pulse_timer -= time.delta_secs();
         if data.pulse_timer <= 0.0 {
-            data.pulse_timer = PULSE_INTERVAL;
+            let speed = data.pulse_speed();
+            let interval = data.pulse_interval();
+            let hit_at = if data.mode == GameMode::Survival {
+                // 出現予定からの遅れを次の間隔と現在の位置に反映し、拍がずれるのを防ぐ。
+                let spawn_at = data.elapsed + data.pulse_timer;
+                data.pulse_timer += interval;
+                Some(spawn_at + (PULSE_START_RADIUS - TARGET_RADIUS) / speed)
+            } else {
+                data.pulse_timer = interval;
+                None
+            };
             commands.spawn((
                 Mesh2d(meshes.add(annulus_mesh(PULSE_START_RADIUS, 3.5))),
                 MeshMaterial2d(materials.add(PULSE_COLOR)),
                 Transform::from_xyz(0.0, 0.0, 1.0),
-                Pulse { radius: PULSE_START_RADIUS, missed: false, hit_at: None },
+                Pulse { radius: PULSE_START_RADIUS, missed: false, hit_at, speed },
             ));
         }
     }
@@ -960,8 +1004,8 @@ fn move_pulses(
     let dt = time.delta_secs();
     for (mut pulse, mesh2d) in &mut pulses {
         pulse.radius = match pulse.hit_at {
-            Some(hit_at) => TARGET_RADIUS + (hit_at - (GAME_DURATION - data.time_left)) * PULSE_SPEED,
-            None => pulse.radius - PULSE_SPEED * dt,
+            Some(hit_at) => TARGET_RADIUS + (hit_at - data.elapsed) * pulse.speed,
+            None => pulse.radius - pulse.speed * dt,
         };
         if let Some(mesh) = meshes.get_mut(mesh2d.0.id()) {
             *mesh = annulus_mesh(pulse.radius.max(0.0), 3.5);
@@ -979,7 +1023,7 @@ fn judge_pulses(
     mut ev_sfx: EventWriter<PlaySoundEffect>,
 ) {
     // tick_timer が最高点を確定した後は、次の画面に切り替わるまで判定しない。
-    if data.time_left <= 0.0 { return; }
+    if data.finished { return; }
     let pressed = mouse.just_pressed(MouseButton::Left)
         || touch.any_just_pressed()
         || keys.just_pressed(KeyCode::Space);
@@ -993,8 +1037,9 @@ fn judge_pulses(
             if !pulse.missed {
                 pulse.missed = true;
                 missed = true;
-                data.combo = 0;
+                data.apply(Judgment::Miss);
                 ev_sfx.send(PlaySoundEffect(SoundEffect::Miss));
+                if data.finished { return; }
             }
             if pulse.radius < TARGET_RADIUS - GOOD_WINDOW - 4.0 {
                 commands.entity(entity).despawn_recursive();
@@ -1008,27 +1053,27 @@ fn judge_pulses(
         }
     }
 
-    let (judgment, score_delta) = if let Some((entity, dist)) = best {
+    let judgment = if let Some((entity, dist)) = best {
         commands.entity(entity).despawn_recursive();
-        if dist <= PERFECT_WINDOW { ("PERFECT", 100u32) } else { ("GOOD", 50u32) }
+        data.judge(dist)
     } else if pressed || missed {
-        ("MISS", 0u32)
+        Judgment::Miss
     } else {
         return;
     };
+    // 見逃したフレームでの遅いタップは、同じミスでライフを二重に減らさない。
+    if judgment != Judgment::Miss || !missed {
+        data.apply(judgment);
+    }
 
     let color = match judgment {
-        "PERFECT" => PERFECT_COLOR,
-        "GOOD"    => GOOD_COLOR,
-        _         => MISS_COLOR,
+        Judgment::Perfect => PERFECT_COLOR,
+        Judgment::Good => GOOD_COLOR,
+        Judgment::Miss => MISS_COLOR,
     };
 
-    if score_delta > 0 {
-        data.combo += 1;
-        if data.combo > data.best_combo { data.best_combo = data.combo; }
-        data.score += score_delta * data.combo_multiplier();
-
-        if judgment == "PERFECT" {
+    if judgment != Judgment::Miss {
+        if judgment == Judgment::Perfect {
             ev_sfx.send(PlaySoundEffect(SoundEffect::HitPerfect { combo: data.combo }));
         } else {
             ev_sfx.send(PlaySoundEffect(SoundEffect::HitGood { combo: data.combo }));
@@ -1039,11 +1084,10 @@ fn judge_pulses(
         }
     } else if !missed {
         // 見送りと遅い入力が同じフレームなら、ミス音はすでに再生済み。
-        data.combo = 0;
         ev_sfx.send(PlaySoundEffect(SoundEffect::Miss));
     }
 
-    spawn_judgment_text(&mut commands, judgment, color);
+    spawn_judgment_text(&mut commands, judgment.label(), color);
 }
 
 #[cfg(test)]
@@ -1053,7 +1097,8 @@ mod judgment_tests {
     // 描画や音声デバイスを使わず、本番の時計・譜面・移動・採点を順番に動かす。
     fn game(mode: GameMode) -> App {
         let mut app = App::new();
-        let mut data = GameData { mode, ..default() };
+        let mut data = GameData(Round::default());
+        data.mode = mode;
         data.reset();
         app.insert_resource(data)
             .init_resource::<Time>()
@@ -1064,7 +1109,7 @@ mod judgment_tests {
             .init_resource::<ButtonInput<KeyCode>>()
             .init_resource::<Touches>()
             .add_event::<PlaySoundEffect>()
-            .add_systems(Update, (tick_timer, spawn_pulses, move_pulses, judge_pulses, update_judgment_texts).chain());
+            .add_systems(Update, (tick_timer, spawn_pulses, move_pulses, judge_pulses, finish_round, update_judgment_texts).chain());
         app
     }
 
@@ -1118,7 +1163,97 @@ mod judgment_tests {
         assert!(step(&mut app, 100, true).is_empty());
         let data = app.world().resource::<GameData>();
         assert_eq!(data.time_left, 0.0);
-        assert_eq!(data.score, data.high_scores[data.mode.index()]);
+        assert_eq!(data.score, data.high_score());
+    }
+
+    #[test]
+    fn survival_does_not_double_charge_a_late_tap_or_score_after_the_last_life() {
+        let mut app = game(GameMode::Survival);
+        // 1音目が判定範囲を出た瞬間に入力し、2音目を打つ。以降は2音見送る。
+        for frame in 1..=93 {
+            let sounds = step(&mut app, 50, matches!(frame, 21 | 42));
+            if frame == 21 {
+                assert!(matches!(sounds.as_slice(), [SoundEffect::Miss]));
+                assert_eq!(app.world().resource::<GameData>().lives, 2);
+            }
+            if frame == 92 {
+                assert_eq!(app.world().resource::<GameData>().lives, 1);
+            }
+        }
+        assert!(matches!(
+            app.world().resource::<NextState<AppState>>(),
+            NextState::Pending(AppState::GameOver)
+        ));
+        assert!(step(&mut app, 50, true).is_empty());
+        let data = app.world().resource::<GameData>();
+        assert_eq!((data.lives, data.score, data.high_score()), (0, 100, 100));
+    }
+
+    #[test]
+    fn three_early_taps_end_survival_before_the_first_hit() {
+        let mut app = game(GameMode::Survival);
+        for lives in [2, 1, 0] {
+            assert!(matches!(step(&mut app, 100, true).as_slice(), [SoundEffect::Miss]));
+            let data = app.world().resource::<GameData>();
+            assert_eq!(data.lives, lives);
+            assert_eq!(data.finished, lives == 0);
+        }
+    }
+
+    #[test]
+    fn survival_keeps_in_flight_speed_and_continues_past_thirty_seconds() {
+        let mut app = game(GameMode::Survival);
+        // 9.6秒に出たリングは10秒をまたいでも初速で届く。以後は加速後の拍で押す。
+        let taps = [
+            910, 2110, 3310, 4510, 5710, 6910, 8110, 9310, 10510, 11630, 12750, 13870,
+            14990, 16110, 17230, 18350, 19470, 20590, 21640, 22680, 23720, 24760, 25800,
+            26840, 27880, 28920, 29960, 31000,
+        ];
+        for millis in (10..=31000).step_by(10) {
+            step(&mut app, 10, taps.contains(&millis));
+        }
+        let data = app.world().resource::<GameData>();
+        assert_eq!((data.lives, data.combo), (3, taps.len() as u32));
+        assert!(data.elapsed > 30.0 && !data.finished);
+    }
+
+    #[test]
+    fn long_survival_hud_keeps_full_numbers_in_compact_sizes() {
+        let mut app = game(GameMode::Survival);
+        app.init_resource::<ComboDisplayFx>()
+            .add_systems(Update, (update_hud, animate_combo_display).chain().after(finish_round));
+        let world = app.world_mut();
+        let score = world.spawn((Text::default(), ScoreText)).id();
+        let timer = world.spawn((Text::default(), TimerText)).id();
+        let combo = world.spawn((Text::default(), ComboText)).id();
+        let mut data = world.resource_mut::<GameData>();
+        data.score = 1_000_000;
+        data.elapsed = 1_234.0;
+        data.combo = 200;
+        app.update();
+        let world = app.world();
+        for (entity, label, upper_bound) in [
+            (score, "1000000", 27.0),
+            (timer, "1234.0", 32.0),
+            (combo, "200 COMBO", 34.0),
+        ] {
+            assert_eq!(world.get::<Text>(entity).unwrap().as_str(), label);
+            assert!(world.get::<TextFont>(entity).unwrap().font_size <= upper_bound);
+        }
+    }
+
+    #[test]
+    fn only_survival_shares_elapsed_time() {
+        for mode in [GameMode::Classic, GameMode::Rhythm, GameMode::Survival] {
+            let mut round = Round::default();
+            round.mode = mode;
+            round.reset();
+            round.tick(1.25);
+            round.apply(Judgment::Good);
+            let text = share_text(&round);
+            assert!(text.contains(mode.label()) && text.contains("Score: 50 / Max Combo: 1"));
+            assert_eq!(text.contains("Survived 1.2s"), mode == GameMode::Survival);
+        }
     }
 
     #[test]
@@ -1133,8 +1268,12 @@ mod judgment_tests {
             .any(|pulse| (pulse.radius - TARGET_RADIUS).abs() <= GOOD_WINDOW));
         let data = world.resource::<GameData>();
         assert_eq!(data.time_left, 0.0);
-        assert_eq!((data.score, data.high_scores[data.mode.index()]), (0, 0));
+        assert_eq!((data.score, data.high_score()), (0, 0));
     }
+}
+
+fn finish_round(data: Res<GameData>, mut next: ResMut<NextState<AppState>>) {
+    if data.finished { next.set(AppState::GameOver); }
 }
 
 fn animate_combo_display(
@@ -1208,13 +1347,19 @@ fn animate_combo_display(
     };
     let alpha = if combo_visible { base_color.to_srgba().alpha + pulse * 0.08 } else { 0.0 };
     // 320px幅でも右の倍率や途切れたコンボ数を隠さず、字形のサイズ数も抑える。
-    let font_size = (base_font_size + pulse * pulse_boost).round().min(42.0);
+    let combo_limit = match data.combo {
+        0..=99 => 42.0,
+        100..=999 => 34.0,
+        1_000..=99_999 => 28.0,
+        _ => 20.0,
+    };
+    let font_size = (base_font_size + pulse * pulse_boost).round().min(combo_limit);
     let sub_font_size = (16.0 + combo_stage as f32 * 2.0 + pulse * 4.0).round();
     let break_visible = combo_fx.break_timer > 0.0;
 
     for (mut font, mut color) in &mut combo_q {
         if break_visible {
-            font.font_size = 24.0;
+            font.font_size = if combo_fx.broken_from < 1_000 { 24.0 } else { BODY_SIZE };
             color.0 = Color::srgba(1.0, 0.34 + break_pulse * 0.20, 0.34 + break_pulse * 0.10, 0.78 * break_pulse);
         } else if combo_visible {
             font.font_size = font_size;
@@ -1249,15 +1394,33 @@ fn animate_combo_display(
     }
 }
 
+// 320px幅で左右の余白を除いた272pxを、得点と秒数で分ける。
+// 長時間のプレイでも数字を省略せず、連続的な文字サイズ変更も避ける。
+fn hud_number_size(chars: usize) -> f32 {
+    match chars {
+        0..=5 => 40.0,
+        6 => 32.0,
+        7 => 27.0,
+        8 => 24.0,
+        _ => BODY_SIZE,
+    }
+}
+
 fn update_hud(
     data: Res<GameData>,
-    mut score_q: Query<&mut Text, (With<ScoreText>, Without<ComboText>, Without<TimerText>)>,
+    mut score_q: Query<(&mut Text, &mut TextFont), (With<ScoreText>, Without<ComboText>, Without<TimerText>)>,
     mut combo_q: Query<&mut Text, (With<ComboText>, Without<ScoreText>, Without<TimerText>, Without<ComboSubText>)>,
     mut combo_sub_q: Query<&mut Text, (With<ComboSubText>, Without<ComboText>, Without<ScoreText>, Without<TimerText>)>,
-    mut timer_q: Query<&mut Text, (With<TimerText>, Without<ScoreText>, Without<ComboText>)>,
+    mut timer_q: Query<(&mut Text, &mut TextFont), (With<TimerText>, Without<ScoreText>, Without<ComboText>)>,
     combo_fx: Res<ComboDisplayFx>,
 ) {
-    for mut t in &mut score_q { **t = format!("{}", data.score); }
+    for (mut t, mut font) in &mut score_q {
+        let value = data.score.to_string();
+        if t.as_str() != value {
+            font.font_size = hud_number_size(value.len());
+            **t = value;
+        }
+    }
     for mut t in &mut combo_q {
         if data.combo >= 2 {
             **t = format!("{} COMBO", data.combo);
@@ -1271,12 +1434,20 @@ fn update_hud(
         if data.combo >= 2 {
             **t = format!("x{}", data.combo_multiplier());
         } else if combo_fx.break_timer > 0.0 {
-            **t = format!("lost at {}", combo_fx.broken_from);
+            let count = combo_fx.broken_from;
+            **t = if count < 1_000_000 { format!("lost at {count}") } else { format!("lost {count}") };
         } else {
             **t = String::new();
         }
     }
-    for mut t in &mut timer_q { **t = format!("{:.1}", data.time_left.max(0.0)); }
+    let seconds = if data.mode == GameMode::Survival { data.elapsed } else { data.time_left };
+    for (mut t, mut font) in &mut timer_q {
+        let value = format!("{seconds:.1}");
+        if t.as_str() != value {
+            font.font_size = hud_number_size(value.len());
+            **t = value;
+        }
+    }
 }
 
 fn update_judgment_texts(
@@ -1324,12 +1495,21 @@ fn setup_game_over(mut commands: Commands, data: Res<GameData>, font: Res<Displa
             GameOverScreen,
         ))
         .with_children(|p| {
-            p.spawn((Text::new(format!("{} / COMPLETE", data.mode.label())), font.at(20.0), TextColor(VIOLET)));
-            // 44音すべてに成功して5桁になっても、小さい画面のリングに収める。
+            let survival = data.mode == GameMode::Survival;
+            let (headline, accent) = if survival {
+                (format!("{}  /  {:.1}s", data.mode.label(), data.elapsed), CORAL)
+            } else {
+                (format!("{} / COMPLETE", data.mode.label()), VIOLET)
+            };
+            p.spawn((Text::new(headline), font.at(20.0), TextColor(accent)));
+            // 長時間のサバイバルでも得点の桁を省略せず、リングの内側に収める。
             let score_size = match data.score {
                 0..=999 => DISPLAY_SIZE,
                 1000..=9999 => 48.0,
-                _ => 40.0,
+                10000..=99999 => 40.0,
+                100000..=999999 => 32.0,
+                1000000..=99999999 => 24.0,
+                _ => BODY_SIZE,
             };
             p.spawn((
                 Node {
@@ -1344,9 +1524,9 @@ fn setup_game_over(mut commands: Commands, data: Res<GameData>, font: Res<Displa
                     ..default()
                 },
                 BackgroundColor(BG_COLOR),
-                BorderColor(ACCENT),
+                BorderColor(if survival { CORAL } else { ACCENT }),
                 BorderRadius::MAX,
-                glow(CYAN_GLOW, 16.0),
+                glow(if survival { CORAL_GLOW } else { CYAN_GLOW }, SPACE_MD),
             ))
             .with_children(|ring| {
                 ring.spawn((
@@ -1369,7 +1549,7 @@ fn setup_game_over(mut commands: Commands, data: Res<GameData>, font: Res<Displa
                 ..default()
             })
             .with_children(|row| {
-                for (label, value) in [("Best combo", data.best_combo), ("High score", data.high_scores[data.mode.index()])] {
+                for (label, value) in [("Best combo", data.best_combo), ("High score", data.high_score())] {
                     row.spawn(Node {
                         width: Val::Percent(50.0),
                         flex_direction: FlexDirection::Column,
@@ -1378,7 +1558,8 @@ fn setup_game_over(mut commands: Commands, data: Res<GameData>, font: Res<Displa
                     })
                     .with_children(|stat| {
                         stat.spawn((Text::new(label), font.at(LABEL_SIZE), TextColor(MUTED)));
-                        stat.spawn((Text::new(value.to_string()), font.at(28.0), TextColor(INK)));
+                        let size = if value < 10_000_000 { 28.0 } else { BODY_SIZE };
+                        stat.spawn((Text::new(value.to_string()), font.at(size), TextColor(INK)));
                     });
                 }
             });
@@ -1465,20 +1646,30 @@ fn share_button_system(
     data: Res<GameData>,
 ) {
     if q.iter().any(|i| *i == Interaction::Pressed) {
-        open_tweet(data.score, data.best_combo, data.mode);
+        open_tweet(&data);
     }
 }
 
 // ── X (Twitter) share ─────────────────────────────────────────────────────────
 
+#[cfg(any(target_arch = "wasm32", test))]
+fn share_text(data: &Round) -> String {
+    let survival = if data.mode == GameMode::Survival {
+        format!(" / Survived {:.1}s", data.elapsed)
+    } else {
+        String::new()
+    };
+    format!(
+        "🎵 PULSE ({}) - Score: {} / Max Combo: {}{survival}\nシンプルなリズムゲームに挑戦！\n{GAME_URL}\n#PULSE #ゲーム制作 #bevy",
+        data.mode.label(), data.score, data.best_combo
+    )
+}
+
 #[cfg(target_arch = "wasm32")]
-fn open_tweet(score: u32, best_combo: u32, mode: GameMode) {
-    let text = format!(
-        "🎵 PULSE ({}) - Score: {score} / Max Combo: {best_combo}\nシンプルなリズムゲームに挑戦！\n{GAME_URL}\n#PULSE #ゲーム制作 #bevy", mode.label()
-    );
+fn open_tweet(data: &Round) {
     let url = format!(
         "https://twitter.com/intent/tweet?text={}",
-        percent_encode(&text)
+        percent_encode(&share_text(data))
     );
     if let Some(window) = web_sys::window() {
         let _ = window.open_with_url_and_target_and_features(&url, "_blank", "noopener,noreferrer");

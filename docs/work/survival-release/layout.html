@@ -1,0 +1,48 @@
+<!doctype html>
+<!-- サバイバル公開前の配置図。実測画面と①〜⑧を比較するための資料で、外部データを読み込まない。 -->
+<html lang="ja">
+<meta charset="utf-8">
+<title>Pulse サバイバルの配置</title>
+<style>
+  body { font: 15px/1.5 sans-serif; margin: 24px; }
+  main { display: flex; gap: 20px; }
+  section { width: 268px; }
+  article { height: 384px; padding: 14px; border: 1px solid; display: flex; flex-direction: column; gap: 10px; text-align: center; justify-content: space-evenly; }
+  b { font-size: 24px; }
+  span { padding: 9px 2px; border: 1px solid; font: 13px/1.5 sans-serif; }
+  .metrics { display: flex; justify-content: space-between; }
+  .ring { width: 110px; line-height: 110px; border: 1px solid; border-radius: 50%; align-self: center; }
+  aside { border: 1px dashed; padding: 6px; }
+</style>
+<h1>Pulse ｜ SURVIVAL</h1>
+<main>
+  <section>
+    <article>
+      <b>PULSE</b>Tap when the rings align
+      <span>① CLASSIC　RHYTHM　SURVIVAL</span>
+      ② 3 lives / Tempo rises every 10s
+      <span>④ START</span><span>⑤ SFX ━━━━━●━━ 75%</span>
+    </article>
+    <p>① 選択だけでは開始しない。② ルールを表示。③ は廃止。④ 選択中のモードで開始。⑤ 音量調整。</p>
+  </section>
+  <section>
+    <article>
+      <div class="metrics">SCORE<br>12500<b>⑥ 32.8s</b></div>
+      <b class="ring">◎</b>PERFECT
+      <span>⑦ SURVIVAL　▰ ▰ ▱　2 LIVES</span>
+    </article>
+    <p>⑥ 生存時間。⑦ ライフは数と点灯数で示す。最後の1つが消えたら終了。</p>
+  </section>
+  <section>
+    <article>
+      ⑧ SURVIVAL / 132.5s
+      <b class="ring">123456</b>
+      <div class="metrics">Best combo<br>321<div>High score<br>123456</div></div>
+      <span>RETRY</span><span>CHANGE MODE　｜　SHARE ON X</span>
+      Space / Enter to retry
+    </article>
+    <p>⑧ 生存時間と得点を確認し、同じモードを再試行、選択へ戻る、または共有画面を開く。</p>
+  </section>
+</main>
+<aside>幅320pxでも①と⑦は各1列。記録なしは0。起動中・失敗時の再読み込みは既存の画面を維持。文言と余白は仮。</aside>
+</html>
