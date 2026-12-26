@@ -3,7 +3,7 @@
 <html lang="ja">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Pulse</title>
   <style>
     :root {
@@ -71,9 +71,22 @@
       color: #a8eaff;
       background: transparent;
       border: none;
-      font-size: 14px;
+      font-size: 16px;
     }
     #privacy, #consent button { min-height: 44px; cursor: pointer; }
+    /* 横持ちでは設定をゲーム外の余白に置き、操作に使える高さを保つ。 */
+    @media (max-height: 440px) and (min-aspect-ratio: 8/5) {
+      body.with-settings #game-stage { height: 100dvh; }
+      #privacy {
+        position: absolute;
+        bottom: 0;
+        right: 0;
+        width: calc((100vw - 100dvh) / 2);
+        padding: 0 max(8px, env(safe-area-inset-right)) 0 8px;
+        word-break: keep-all;
+        overflow-wrap: anywhere;
+      }
+    }
     button:focus-visible { outline: 2px solid #fff; outline-offset: -3px; }
     #consent {
       margin: auto;
@@ -110,7 +123,7 @@
     </div>
     <button type="button" id="retry-startup">Reload game</button>
   </div>
-  <button id="privacy" hidden aria-haspopup="dialog">アクセス解析の設定</button>
+  <button id="privacy" hidden aria-haspopup="dialog">アクセス解析<wbr>の設定</button>
   <dialog id="consent" aria-labelledby="consent-title" aria-describedby="consent-description">
     <h2 id="consent-title">アクセス解析に協力しますか？</h2>
     <p id="consent-description">閲覧数と訪問者数を集計するため、同意した場合のみ Google アナリティクスが Cookie を使い、ページの閲覧情報や端末情報を Google に送信します。</p>
