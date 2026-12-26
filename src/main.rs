@@ -61,16 +61,10 @@ const PERFECT_COLOR: Color = Color::srgb(1.0, 0.73, 0.49);
 const GOOD_COLOR: Color = Color::srgb(0.3, 1.0, 0.5);
 const MISS_COLOR: Color = Color::srgb(1.0, 0.3, 0.3);
 
-const RETRY_NORMAL: Color = Color::srgb(0.024, 0.16, 0.24);
-const RETRY_HOVER: Color = Color::srgb(0.035, 0.24, 0.34);
-const RETRY_PRESS: Color = Color::srgb(0.015, 0.10, 0.18);
-
-#[cfg(target_arch = "wasm32")]
-const SHARE_NORMAL: Color = SURFACE;
-#[cfg(target_arch = "wasm32")]
-const SHARE_HOVER: Color = SURFACE_HOVER;
-#[cfg(target_arch = "wasm32")]
-const SHARE_PRESS: Color = BG_COLOR;
+const PRIMARY_HOVER: Color = Color::srgb(0.55, 0.96, 1.0);
+const PRIMARY_PRESS: Color = Color::srgb(0.15, 0.74, 0.85);
+const SELECTED: Color = Color::srgb(0.18, 0.19, 0.45);
+const VIOLET: Color = Color::srgb(0.72, 0.69, 1.0);
 
 // 操作領域はボタンと同じ高さを確保し、中央の細い線だけを音量の目盛りにする。
 const VOL_TRACK_HEIGHT: f32 = 8.0;
@@ -220,7 +214,7 @@ fn main() {
             Update,
             (
                 title_input,
-                mode_button_visual,
+                mode_button_visual.after(title_input),
                 title_volume_slider,
                 update_volume_slider_display,
                 volume_slider_visual,
@@ -252,13 +246,14 @@ fn main() {
         .add_systems(OnExit(AppState::GameOver), despawn_with::<GameOverScreen>)
         .add_systems(
             Update,
-            (game_over_input, primary_button_visual::<RetryButton>, primary_button_visual::<MenuButton>).run_if(in_state(AppState::GameOver)),
+            (game_over_input, primary_button_visual::<RetryButton>, secondary_button_visual::<MenuButton>)
+                .run_if(in_state(AppState::GameOver)),
         );
 
     #[cfg(target_arch = "wasm32")]
     app.add_systems(
         Update,
-        share_button_system.run_if(in_state(AppState::GameOver)),
+        (share_button_system, secondary_button_visual::<ShareButton>).run_if(in_state(AppState::GameOver)),
     );
 
     #[cfg(target_arch = "wasm32")]
@@ -371,7 +366,8 @@ fn glow(color: Color, blur: f32) -> BoxShadow {
 fn spawn_judgment_text(commands: &mut Commands, label: &str, color: Color) {
     commands.spawn((
         Text2d::new(label),
-        TextFont { font_size: 40.0, ..default() },
+        // 判定ごとに一定のサイズで描き、アニメーション中の字形の再生成を防ぐ。
+        TextFont { font_size: if label == "PERFECT" { 48.0 } else { 40.0 }, ..default() },
         TextColor(color),
         Transform::from_xyz(0.0, -188.0, 10.0),
         JudgmentText { timer: 0.8 },
@@ -385,28 +381,29 @@ fn spawn_button<M: Component>(
     primary: bool,
     marker: M,
 ) {
-    let (bg, border) = if primary { (RETRY_NORMAL, ACCENT) } else { (SURFACE, BORDER) };
+    let (bg, border, ink) = if primary { (ACCENT, ACCENT, BG_COLOR) } else { (SURFACE, BORDER, INK) };
     let mut button = parent
         .spawn((
             Button,
             Node {
                 width: Val::Percent(100.0),
-                min_height: Val::Px(CONTROL_HEIGHT),
+                min_height: Val::Px(if primary { 54.0 } else { CONTROL_HEIGHT }),
                 align_items: AlignItems::Center,
                 justify_content: JustifyContent::Center,
-                border: UiRect::all(Val::Px(2.0)),
+                border: UiRect::all(Val::Px(1.0)),
                 ..default()
             },
             BackgroundColor(bg),
             BorderColor(border),
-            BorderRadius::all(Val::Px(8.0)),
+            BorderRadius::all(Val::Px(12.0)),
             marker,
         ));
     if primary {
-        button.insert(glow(CYAN_GLOW, 10.0));
+        button.insert(glow(CYAN_GLOW, 14.0));
     }
     // ラベル上の入力も親のボタンに届ける。
-    button.with_child((Text::new(label), font.at(BODY_SIZE), TextColor(INK), FocusPolicy::Pass));
+    let size = if primary { 21.0 } else { BODY_SIZE };
+    button.with_child((Text::new(label), font.at(size), TextColor(ink), FocusPolicy::Pass));
 }
 
 // ── Title ────────────────────────────────────────────────────────────────────
@@ -428,19 +425,19 @@ fn setup_title(mut commands: Commands, config: Res<AudioConfig>, font: Res<Displ
         .with_children(|p| {
             p.spawn(Node {
                 width: Val::Percent(100.0),
-                height: Val::Vh(26.0),
-                min_height: Val::Px(90.0),
+                height: Val::Vh(29.0),
+                min_height: Val::Px(136.0),
                 max_height: Val::Px(224.0),
                 align_items: AlignItems::Center,
                 justify_content: JustifyContent::Center,
                 ..default()
             })
             .with_children(|brand| {
-                for (height, color, halo) in [(100.0, ACCENT, CYAN_GLOW), (72.0, BORDER, TARGET_GLOW)] {
+                for (height, color, halo) in [(100.0, BORDER, TARGET_GLOW), (78.0, ACCENT, CYAN_GLOW)] {
                     brand.spawn((
                         Node {
                             position_type: PositionType::Absolute,
-                            top: Val::ZERO,
+                            top: Val::Percent((100.0 - height) / 2.0),
                             height: Val::Percent(height),
                             aspect_ratio: Some(1.0),
                             border: UiRect::all(Val::Px(2.0)),
@@ -452,9 +449,26 @@ fn setup_title(mut commands: Commands, config: Res<AudioConfig>, font: Res<Displ
                         glow(halo, 12.0),
                     ));
                 }
+                // アーチの中の波形。背の低い画面でもロゴと重ならないよう高さに追従する。
+                brand.spawn(Node {
+                    position_type: PositionType::Absolute,
+                    top: Val::Percent(21.0),
+                    height: Val::Percent(22.0),
+                    column_gap: Val::Px(5.0),
+                    align_items: AlignItems::Center,
+                    ..default()
+                }).with_children(|wave| {
+                    for height in [18.0, 44.0, 72.0, 34.0, 100.0, 60.0, 26.0] {
+                        wave.spawn((
+                            Node { width: Val::Px(4.0), height: Val::Percent(height), ..default() },
+                            BackgroundColor(if height < 40.0 { VIOLET } else { ACCENT }),
+                            BorderRadius::MAX,
+                        ));
+                    }
+                });
                 brand.spawn((
                     Text::new("PULSE"),
-                    font.at(64.0),
+                    font.at(DISPLAY_SIZE),
                     TextColor(INK),
                     BackgroundColor(BG_COLOR),
                     Node {
@@ -466,7 +480,7 @@ fn setup_title(mut commands: Commands, config: Res<AudioConfig>, font: Res<Displ
                 ));
             });
             p.spawn((
-                Text::new("Match the pulse to the ring"),
+                Text::new("Tap when the rings align"),
                 font.at(BODY_SIZE),
                 TextColor(MUTED),
                 TextLayout::new_with_justify(JustifyText::Center),
@@ -483,7 +497,7 @@ fn setup_title(mut commands: Commands, config: Res<AudioConfig>, font: Res<Displ
                 }
             });
             p.spawn((
-                Text::new(data.mode.description()), font.at(LABEL_SIZE), TextColor(MUTED),
+                Text::new(data.mode.description()), font.at(LABEL_SIZE), TextColor(VIOLET),
                 TextLayout::new_with_justify(JustifyText::Center),
                 Node { width: Val::Percent(82.0), max_width: Val::Px(340.0), ..default() },
                 ModeDescription,
@@ -516,7 +530,7 @@ fn spawn_volume_row(parent: &mut ChildBuilder, font: &DisplayFont, volume: f32) 
             },
             Interaction::default(),
             BackgroundColor(SURFACE),
-            BorderRadius::all(Val::Px(SPACE_SM)),
+            BorderRadius::all(Val::Px(12.0)),
             VolumeRow,
         ))
         .with_children(|row| {
@@ -632,11 +646,13 @@ fn mode_button_visual(
 ) {
     for (button, interaction, mut bg, mut border) in &mut buttons {
         let selected = button.0 == data.mode;
-        bg.0 = if selected { RETRY_NORMAL } else if *interaction == Interaction::Hovered { SURFACE_HOVER } else { SURFACE };
-        border.0 = if selected { ACCENT } else { BORDER };
+        bg.0 = if selected { SELECTED } else if *interaction == Interaction::Hovered { SURFACE_HOVER } else { SURFACE };
+        border.0 = if selected { VIOLET } else { BORDER };
     }
     for mut text in &mut description {
-        **text = data.mode.description().into();
+        if text.as_str() != data.mode.description() {
+            **text = data.mode.description().into();
+        }
     }
 }
 
@@ -747,7 +763,7 @@ fn setup_game(
                 MissFlashOverlay,
             ));
             p.spawn((
-                Text::new(data.mode.label()), font.at(LABEL_SIZE), TextColor(MUTED),
+                Text::new(data.mode.label()), font.at(LABEL_SIZE), TextColor(VIOLET),
                 BackgroundColor(BG_COLOR),
                 Node { position_type: PositionType::Absolute, bottom: Val::Px(SPACE_MD), ..default() },
                 ModeText,
@@ -835,7 +851,9 @@ fn update_mode_text(data: Res<GameData>, mut text: Query<&mut Text, With<ModeTex
     let label = if data.mode == GameMode::Rhythm {
         RhythmChart::section(GAME_DURATION - data.time_left)
     } else { data.mode.label() };
-    for mut t in &mut text { **t = label.into(); }
+    for mut t in &mut text {
+        if t.as_str() != label { **t = label.into(); }
+    }
 }
 
 fn cleanup_game(
@@ -1086,13 +1104,14 @@ fn animate_combo_display(
         _ => 4.0,
     };
     let alpha = if combo_visible { base_color.to_srgba().alpha + pulse * 0.08 } else { 0.0 };
-    let font_size = if combo_visible { base_font_size + pulse * pulse_boost } else { base_font_size };
-    let sub_font_size = if combo_visible { 16.0 + combo_stage as f32 * 2.0 + pulse * 4.0 } else { 16.0 };
+    // 320px幅でも右の倍率や途切れたコンボ数を隠さず、字形のサイズ数も抑える。
+    let font_size = (base_font_size + pulse * pulse_boost).round().min(42.0);
+    let sub_font_size = (16.0 + combo_stage as f32 * 2.0 + pulse * 4.0).round();
     let break_visible = combo_fx.break_timer > 0.0;
 
     for (mut font, mut color) in &mut combo_q {
         if break_visible {
-            font.font_size = 36.0 + break_pulse * 4.0;
+            font.font_size = 24.0;
             color.0 = Color::srgba(1.0, 0.34 + break_pulse * 0.20, 0.34 + break_pulse * 0.10, 0.78 * break_pulse);
         } else if combo_visible {
             font.font_size = font_size;
@@ -1106,7 +1125,7 @@ fn animate_combo_display(
 
     for (mut font, mut color) in &mut combo_sub_q {
         if break_visible {
-            font.font_size = 18.0;
+            font.font_size = LABEL_SIZE;
             color.0 = Color::srgba(1.0, 0.72, 0.72, 0.68 * break_pulse);
         } else if combo_visible {
             font.font_size = sub_font_size;
@@ -1160,17 +1179,17 @@ fn update_hud(
 fn update_judgment_texts(
     time: Res<Time>,
     mut commands: Commands,
-    mut q: Query<(Entity, &mut JudgmentText, &mut Transform, &mut TextColor, &mut TextFont, &Text2d)>,
+    mut q: Query<(Entity, &mut JudgmentText, &mut Transform, &mut TextColor, &Text2d)>,
 ) {
-    for (entity, mut jt, mut transform, mut color, mut font, text) in &mut q {
+    for (entity, mut jt, mut transform, mut color, text) in &mut q {
         let is_perfect = text.0 == "PERFECT";
         let rise_speed = if is_perfect { 82.0 } else { 60.0 };
-        let base_size = if is_perfect { 48.0 } else { 40.0 };
+        let growth = if is_perfect { 1.0 / 6.0 } else { 0.1 };
 
         jt.timer -= time.delta_secs();
         transform.translation.y += rise_speed * time.delta_secs();
-        font.font_size = base_size + (jt.timer / 0.8).clamp(0.0, 1.0) * if is_perfect { 8.0 } else { 4.0 };
         let alpha = (jt.timer / 0.8).clamp(0.0, 1.0);
+        transform.scale = Vec3::splat(1.0 + alpha * growth);
         let c = color.0.to_srgba();
         color.0 = Color::srgba(c.red, c.green, c.blue, alpha);
         if jt.timer <= 0.0 { commands.entity(entity).despawn_recursive(); }
@@ -1194,10 +1213,17 @@ fn setup_game_over(mut commands: Commands, data: Res<GameData>, font: Res<Displa
             GameOverScreen,
         ))
         .with_children(|p| {
-            p.spawn((Text::new(format!("{} / COMPLETE", data.mode.label())), font.at(20.0), TextColor(ACCENT)));
+            p.spawn((Text::new(format!("{} / COMPLETE", data.mode.label())), font.at(20.0), TextColor(VIOLET)));
+            // 44音すべてに成功して5桁になっても、小さい画面のリングに収める。
+            let score_size = match data.score {
+                0..=999 => DISPLAY_SIZE,
+                1000..=9999 => 48.0,
+                _ => 40.0,
+            };
             p.spawn((
                 Node {
-                    height: Val::Vh(24.0),
+                    height: Val::Vh(27.0),
+                    min_height: Val::Px(148.0),
                     max_height: Val::Px(208.0),
                     aspect_ratio: Some(1.0),
                     align_items: AlignItems::Center,
@@ -1206,11 +1232,24 @@ fn setup_game_over(mut commands: Commands, data: Res<GameData>, font: Res<Displa
                     ..default()
                 },
                 BackgroundColor(BG_COLOR),
-                BorderColor(BORDER),
+                BorderColor(ACCENT),
                 BorderRadius::MAX,
-                glow(TARGET_GLOW, 14.0),
+                glow(CYAN_GLOW, 16.0),
             ))
-            .with_child((Text::new(data.score.to_string()), font.at(DISPLAY_SIZE), TextColor(INK)));
+            .with_children(|ring| {
+                ring.spawn((
+                    Node {
+                        position_type: PositionType::Absolute,
+                        width: Val::Percent(90.0),
+                        height: Val::Percent(90.0),
+                        border: UiRect::all(Val::Px(1.0)),
+                        ..default()
+                    },
+                    BorderColor(BORDER),
+                    BorderRadius::MAX,
+                ));
+                ring.spawn((Text::new(data.score.to_string()), font.at(score_size), TextColor(INK)));
+            });
 
             p.spawn(Node {
                 width: Val::Percent(82.0),
@@ -1284,24 +1323,32 @@ fn primary_button_visual<M: Component>(
 ) {
     for (i, mut bg) in &mut q {
         bg.0 = match i {
-            Interaction::Pressed => RETRY_PRESS,
-            Interaction::Hovered => RETRY_HOVER,
-            Interaction::None    => RETRY_NORMAL,
+            Interaction::Pressed => PRIMARY_PRESS,
+            Interaction::Hovered => PRIMARY_HOVER,
+            Interaction::None    => ACCENT,
+        };
+    }
+}
+
+fn secondary_button_visual<M: Component>(
+    mut q: Query<(&Interaction, &mut BackgroundColor), (Changed<Interaction>, With<M>)>,
+) {
+    for (interaction, mut bg) in &mut q {
+        bg.0 = match interaction {
+            Interaction::Pressed => BG_COLOR,
+            Interaction::Hovered => SURFACE_HOVER,
+            Interaction::None => SURFACE,
         };
     }
 }
 
 #[cfg(target_arch = "wasm32")]
 fn share_button_system(
-    mut q: Query<(&Interaction, &mut BackgroundColor), (Changed<Interaction>, With<ShareButton>)>,
+    q: Query<&Interaction, (Changed<Interaction>, With<ShareButton>)>,
     data: Res<GameData>,
 ) {
-    for (interaction, mut bg) in &mut q {
-        bg.0 = match interaction {
-            Interaction::Pressed => { open_tweet(data.score, data.best_combo, data.mode); SHARE_PRESS }
-            Interaction::Hovered => SHARE_HOVER,
-            Interaction::None    => SHARE_NORMAL,
-        };
+    if q.iter().any(|i| *i == Interaction::Pressed) {
+        open_tweet(data.score, data.best_combo, data.mode);
     }
 }
 
