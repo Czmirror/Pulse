@@ -83,7 +83,8 @@
         right: 0;
         width: calc((100vw - 100dvh) / 2);
         padding: 0 max(8px, env(safe-area-inset-right)) 0 8px;
-        text-wrap: balance;
+        word-break: keep-all;
+        overflow-wrap: anywhere;
       }
     }
     button:focus-visible { outline: 2px solid #fff; outline-offset: -3px; }
@@ -122,7 +123,7 @@
     </div>
     <button type="button" id="retry-startup">Reload game</button>
   </div>
-  <button id="privacy" hidden aria-haspopup="dialog">アクセス解析の設定</button>
+  <button id="privacy" hidden aria-haspopup="dialog">アクセス解析<wbr>の設定</button>
   <dialog id="consent" aria-labelledby="consent-title" aria-describedby="consent-description">
     <h2 id="consent-title">アクセス解析に協力しますか？</h2>
     <p id="consent-description">閲覧数と訪問者数を集計するため、同意した場合のみ Google アナリティクスが Cookie を使い、ページの閲覧情報や端末情報を Google に送信します。</p>
