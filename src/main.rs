@@ -41,6 +41,7 @@ const RING_DISPLAY_OFFSET: f32 = 28.0;
 const SPACE_SM: f32 = 8.0;
 const SPACE_MD: f32 = 16.0;
 const SPACE_LG: f32 = 24.0;
+const CONTROL_HEIGHT: f32 = 48.0;
 const LABEL_SIZE: f32 = 16.0;
 const BODY_SIZE: f32 = 18.0;
 const DISPLAY_SIZE: f32 = 64.0;
@@ -71,7 +72,12 @@ const SHARE_HOVER: Color = SURFACE_HOVER;
 #[cfg(target_arch = "wasm32")]
 const SHARE_PRESS: Color = BG_COLOR;
 
-const VOL_SLIDER_TRACK: Color = SURFACE;
+// 操作領域はボタンと同じ高さを確保し、中央の細い線だけを音量の目盛りにする。
+const VOL_TRACK_HEIGHT: f32 = 8.0;
+// 100%でも目盛りの横幅が変わらないよう、数値欄の幅を固定する。
+const VOL_VALUE_WIDTH: f32 = 48.0;
+const VOL_KNOB_SIZE: f32 = 18.0;
+const VOL_SLIDER_TRACK: Color = BORDER;
 const VOL_SLIDER_HOVER: Color = SURFACE_HOVER;
 const VOL_SLIDER_PRESS: Color = BG_COLOR;
 const VOL_SLIDER_FILL: Color = ACCENT;
@@ -158,9 +164,9 @@ struct JudgmentText { timer: f32 }
 
 // タイトル画面の SFX 音量スライダー
 #[derive(Component)] struct VolumeDisplay;
+#[derive(Component)] struct VolumeRow;
 #[derive(Component)] struct VolumeSlider;
 #[derive(Component)] struct VolumeSliderFill;
-#[derive(Component)] struct VolumeSliderKnob;
 
 #[cfg(target_arch = "wasm32")]
 #[derive(Component)]
@@ -385,7 +391,7 @@ fn spawn_button<M: Component>(
             Button,
             Node {
                 width: Val::Percent(100.0),
-                min_height: Val::Px(48.0),
+                min_height: Val::Px(CONTROL_HEIGHT),
                 align_items: AlignItems::Center,
                 justify_content: JustifyContent::Center,
                 border: UiRect::all(Val::Px(2.0)),
@@ -490,75 +496,97 @@ fn setup_title(mut commands: Commands, config: Res<AudioConfig>, font: Res<Displ
             })
             .with_children(|row| spawn_button(row, "START", &font, true, StartButton));
 
-            // ── SFX 音量スライダー行 ──────────────────────────────────────
-            p.spawn(Node {
-                flex_direction: FlexDirection::Row,
+            spawn_volume_row(p, &font, config.volume);
+        });
+}
+
+// 行全体で開始操作を遮り、中央のスライダーだけが音量を変更する。
+fn spawn_volume_row(parent: &mut ChildBuilder, font: &DisplayFont, volume: f32) {
+    parent
+        .spawn((
+            Node {
+                width: Val::Percent(82.0),
+                max_width: Val::Px(340.0),
+                min_height: Val::Px(CONTROL_HEIGHT),
                 align_items: AlignItems::Center,
                 column_gap: Val::Px(SPACE_SM),
+                padding: UiRect::horizontal(Val::Px(SPACE_MD)),
                 margin: UiRect::top(Val::Vh(2.0)),
                 ..default()
-            })
-            .with_children(|row| {
-                row.spawn((
-                    Text::new("SFX"),
-                    font.at(LABEL_SIZE),
-                    TextColor(MUTED),
-                ));
+            },
+            Interaction::default(),
+            BackgroundColor(SURFACE),
+            BorderRadius::all(Val::Px(SPACE_SM)),
+            VolumeRow,
+        ))
+        .with_children(|row| {
+            row.spawn((Text::new("SFX"), font.at(LABEL_SIZE), TextColor(MUTED)));
+            row.spawn((
+                Button,
+                // 行の押下判定にも同じ入力を届ける。
+                FocusPolicy::Pass,
+                Node {
+                    flex_grow: 1.0,
+                    height: Val::Px(CONTROL_HEIGHT),
+                    // 両端でもつまみ全体を押せるよう、入力領域を目盛りより広くする。
+                    padding: UiRect::horizontal(Val::Px(VOL_KNOB_SIZE / 2.0)),
+                    align_items: AlignItems::Center,
+                    ..default()
+                },
+                VolumeSlider,
+            ))
+            .with_children(|slider| spawn_volume_track(slider, volume));
+            row.spawn((
+                Text::new(format!("{:.0}%", volume * 100.0)),
+                font.at(LABEL_SIZE),
+                TextColor(INK),
+                TextLayout::new_with_justify(JustifyText::Right),
+                Node {
+                    width: Val::Px(VOL_VALUE_WIDTH),
+                    ..default()
+                },
+                VolumeDisplay,
+            ));
+        });
+}
 
-                row
-                    .spawn((
-                        Button,
-                        Node {
-                            width: Val::Px(180.0),
-                            height: Val::Px(22.0),
-                            border: UiRect::all(Val::Px(2.0)),
-                            align_items: AlignItems::Center,
-                            ..default()
-                        },
-                        RelativeCursorPosition::default(),
-                        BackgroundColor(VOL_SLIDER_TRACK),
-                        BorderColor(BORDER),
-                        BorderRadius::all(Val::Px(999.0)),
-                        VolumeSlider,
-                    ))
-                    .with_children(|slider| {
-                        slider.spawn((
-                            Node {
-                                width: Val::Percent(config.volume * 100.0),
-                                height: Val::Percent(100.0),
-                                ..default()
-                            },
-                            BackgroundColor(VOL_SLIDER_FILL),
-                            BorderRadius::all(Val::Px(999.0)),
-                            VolumeSliderFill,
-                        ));
-
-                        slider.spawn((
-                            Node {
-                                position_type: PositionType::Absolute,
-                                left: Val::Percent((config.volume * 100.0 - 5.0).clamp(0.0, 90.0)),
-                                width: Val::Px(18.0),
-                                height: Val::Px(18.0),
-                                ..default()
-                            },
-                            BackgroundColor(VOL_SLIDER_KNOB),
-                            BorderRadius::all(Val::Px(999.0)),
-                            VolumeSliderKnob,
-                        ));
-                    });
-
-                row.spawn((
-                    Text::new(format!("{:.0}%", config.volume * 100.0)),
-                    font.at(LABEL_SIZE),
-                    TextColor(INK),
+fn spawn_volume_track(slider: &mut ChildBuilder, volume: f32) {
+    slider
+        .spawn((
+            Node {
+                width: Val::Percent(100.0),
+                height: Val::Px(VOL_TRACK_HEIGHT),
+                ..default()
+            },
+            RelativeCursorPosition::default(),
+            BackgroundColor(VOL_SLIDER_TRACK),
+            BorderRadius::MAX,
+        ))
+        .with_children(|track| {
+            // 塗りの右端につまみの中心を固定し、別々の位置計算によるずれを防ぐ。
+            track
+                .spawn((
                     Node {
-                        min_width: Val::Px(44.0),
-                        justify_content: JustifyContent::Center,
+                        width: Val::Percent(volume * 100.0),
+                        height: Val::Percent(100.0),
+                        align_items: AlignItems::Center,
                         ..default()
                     },
-                    VolumeDisplay,
+                    BackgroundColor(VOL_SLIDER_FILL),
+                    BorderRadius::MAX,
+                    VolumeSliderFill,
+                ))
+                .with_child((
+                    Node {
+                        position_type: PositionType::Absolute,
+                        right: Val::Px(-VOL_KNOB_SIZE / 2.0),
+                        width: Val::Px(VOL_KNOB_SIZE),
+                        height: Val::Px(VOL_KNOB_SIZE),
+                        ..default()
+                    },
+                    BackgroundColor(VOL_SLIDER_KNOB),
+                    BorderRadius::MAX,
                 ));
-            });
         });
 }
 
@@ -566,7 +594,7 @@ fn title_input(
     mouse: Res<ButtonInput<MouseButton>>,
     touch: Res<Touches>,
     keys: Res<ButtonInput<KeyCode>>,
-    vol_slider: Query<&Interaction, With<VolumeSlider>>,
+    volume_row: Query<&Interaction, With<VolumeRow>>,
     modes: Query<(&Interaction, &ModeButton)>,
     mut next: ResMut<NextState<AppState>>,
     mut data: ResMut<GameData>,
@@ -586,7 +614,7 @@ fn title_input(
         data.mode = GameMode::Rhythm;
         selecting = true;
     }
-    if selecting || vol_slider.iter().any(|i| *i == Interaction::Pressed) {
+    if selecting || volume_row.iter().any(|i| *i == Interaction::Pressed) {
         return;
     }
     if mouse.just_pressed(MouseButton::Left) || touch.any_just_pressed()
@@ -612,19 +640,21 @@ fn mode_button_visual(
     }
 }
 
-/// タイトル画面のスライダー操作で SE 音量を変更。
+/// 押下は高さのあるボタンで判定し、音量は内側の目盛りに対する横位置から求める。
 fn title_volume_slider(
-    slider_q: Query<(&Interaction, &RelativeCursorPosition), With<VolumeSlider>>,
+    sliders: Query<&Interaction, With<VolumeSlider>>,
+    tracks: Query<(&Parent, &RelativeCursorPosition)>,
     config: Res<AudioConfig>,
     mut ev_vol: EventWriter<SetSfxVolume>,
 ) {
-    for (interaction, cursor) in &slider_q {
-        if *interaction == Interaction::Pressed {
-            if let Some(pos) = cursor.normalized {
-                let v = pos.x.clamp(0.0, 1.0);
-                if (v - config.volume).abs() >= 0.005 {
-                    ev_vol.send(SetSfxVolume(v));
-                }
+    for (parent, cursor) in &tracks {
+        if !matches!(sliders.get(parent.get()), Ok(Interaction::Pressed)) {
+            continue;
+        }
+        if let Some(pos) = cursor.normalized {
+            let volume = pos.x.clamp(0.0, 1.0);
+            if (volume - config.volume).abs() >= 0.005 {
+                ev_vol.send(SetSfxVolume(volume));
             }
         }
     }
@@ -634,8 +664,7 @@ fn title_volume_slider(
 fn update_volume_slider_display(
     config: Res<AudioConfig>,
     mut display_q: Query<&mut Text, With<VolumeDisplay>>,
-    mut fill_q: Query<&mut Node, (With<VolumeSliderFill>, Without<VolumeSliderKnob>, Without<VolumeDisplay>)>,
-    mut knob_q: Query<&mut Node, (With<VolumeSliderKnob>, Without<VolumeSliderFill>, Without<VolumeDisplay>)>,
+    mut fill_q: Query<&mut Node, With<VolumeSliderFill>>,
 ) {
     if config.is_changed() {
         for mut t in &mut display_q {
@@ -645,10 +674,6 @@ fn update_volume_slider_display(
         for mut node in &mut fill_q {
             node.width = Val::Percent(config.volume * 100.0);
         }
-
-        for mut node in &mut knob_q {
-            node.left = Val::Percent((config.volume * 100.0 - 5.0).clamp(0.0, 90.0));
-        }
     }
 }
 
@@ -656,14 +681,14 @@ fn update_volume_slider_display(
 fn volume_slider_visual(
     mut slider_q: Query<
         (&Interaction, &mut BackgroundColor),
-        (Changed<Interaction>, With<VolumeSlider>),
+        (Changed<Interaction>, With<VolumeRow>),
     >,
 ) {
     for (i, mut bg) in &mut slider_q {
         bg.0 = match i {
             Interaction::Pressed  => VOL_SLIDER_PRESS,
             Interaction::Hovered  => VOL_SLIDER_HOVER,
-            Interaction::None     => VOL_SLIDER_TRACK,
+            Interaction::None     => SURFACE,
         };
     }
 }
