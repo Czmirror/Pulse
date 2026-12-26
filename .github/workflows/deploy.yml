@@ -54,14 +54,17 @@ jobs:
       - name: Build WASM (release)
         run: cargo build --locked --release --target wasm32-unknown-unknown
 
-      - name: Generate JS bindings and include the embedded font license
+      - name: Generate JS bindings and identify the Pages build
         run: |
           wasm-bindgen \
             --out-dir web \
             --target web \
             --no-typescript \
             target/wasm32-unknown-unknown/release/pulse.wasm
-          cp assets/fonts/Inter-LICENSE web/Inter-LICENSE.txt
+          cp assets/fonts/Inter-LICENSE web/inter-license.txt
+          cd web
+          printf '%s\n' "$GITHUB_SHA" > revision.txt
+          sha256sum index.html analytics.js pulse.js pulse_bg.wasm inter-license.txt > checksums.txt
 
       - name: Upload Pages artifact
         if: github.ref == 'refs/heads/main'

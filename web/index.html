@@ -3,7 +3,7 @@
 <html lang="ja">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Pulse</title>
   <style>
     :root {
@@ -71,9 +71,21 @@
       color: #a8eaff;
       background: transparent;
       border: none;
-      font-size: 14px;
+      font-size: 16px;
     }
     #privacy, #consent button { min-height: 44px; cursor: pointer; }
+    /* 横持ちでは設定をゲーム外の余白に置き、操作に使える高さを保つ。 */
+    @media (max-height: 440px) and (min-aspect-ratio: 8/5) {
+      body.with-settings #game-stage { height: 100dvh; }
+      #privacy {
+        position: absolute;
+        bottom: 0;
+        right: 0;
+        width: calc((100vw - 100dvh) / 2);
+        padding: 0 max(8px, env(safe-area-inset-right)) 0 8px;
+        text-wrap: balance;
+      }
+    }
     button:focus-visible { outline: 2px solid #fff; outline-offset: -3px; }
     #consent {
       margin: auto;

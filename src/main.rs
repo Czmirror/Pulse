@@ -145,6 +145,7 @@ struct JudgmentText { timer: f32 }
 #[derive(Component)] struct ComboSubText;
 #[derive(Component)] struct TimerText;
 #[derive(Component)] struct TitleScreen;
+#[derive(Component)] struct TitleLogo;
 #[derive(Component)] struct GameOverScreen;
 #[derive(Component)] struct HudRoot;
 #[derive(Component)] struct TargetRing;
@@ -214,6 +215,7 @@ fn main() {
             Update,
             (
                 title_input,
+                fit_title_logo,
                 mode_button_visual.after(title_input),
                 title_volume_slider,
                 update_volume_slider_display,
@@ -275,7 +277,8 @@ fn setup_camera(mut commands: Commands) {
     commands.spawn((
         Camera2d,
         OrthographicProjection {
-            scaling_mode: ScalingMode::FixedHorizontal { viewport_width: DESIGN_SIZE },
+            // 正方形や横持ちでも判定テキストと画面下のフレーズ名を分ける。
+            scaling_mode: ScalingMode::AutoMin { min_width: DESIGN_SIZE, min_height: 600.0 },
             ..OrthographicProjection::default_2d()
         },
     ));
@@ -374,14 +377,25 @@ fn spawn_judgment_text(commands: &mut Commands, label: &str, color: Color) {
     ));
 }
 
+enum ButtonStyle {
+    Primary,
+    Mode,
+    Secondary,
+}
+
 fn spawn_button<M: Component>(
     parent: &mut ChildBuilder,
     label: &str,
     font: &DisplayFont,
-    primary: bool,
+    style: ButtonStyle,
     marker: M,
 ) {
-    let (bg, border, ink) = if primary { (ACCENT, ACCENT, BG_COLOR) } else { (SURFACE, BORDER, INK) };
+    let primary = matches!(style, ButtonStyle::Primary);
+    let (bg, border, ink, size) = match style {
+        ButtonStyle::Primary => (ACCENT, ACCENT, BG_COLOR, 21.0),
+        ButtonStyle::Mode => (SURFACE, BORDER, INK, BODY_SIZE),
+        ButtonStyle::Secondary => (SURFACE, BORDER, INK, LABEL_SIZE),
+    };
     let mut button = parent
         .spawn((
             Button,
@@ -399,14 +413,27 @@ fn spawn_button<M: Component>(
             marker,
         ));
     if primary {
-        button.insert(glow(CYAN_GLOW, 14.0));
+        button.insert(glow(Color::srgba(0.04, 0.79, 1.0, 0.20), 12.0));
     }
     // ラベル上の入力も親のボタンに届ける。
-    let size = if primary { 21.0 } else { BODY_SIZE };
     button.with_child((Text::new(label), font.at(size), TextColor(ink), FocusPolicy::Pass));
 }
 
 // ── Title ────────────────────────────────────────────────────────────────────
+
+// 横持ちではロゴだけを縮め、説明と操作領域は縦持ちの大きさを保つ。
+fn fit_title_logo(
+    windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
+    scale: Res<UiScale>,
+    mut logos: Query<&mut TextFont, With<TitleLogo>>,
+) {
+    let Ok(window) = windows.get_single() else { return };
+    let height = window.height() / scale.0;
+    let size = if height < 350.0 { 32.0 } else if height < 460.0 { 44.0 } else { DISPLAY_SIZE };
+    for mut logo in &mut logos {
+        if logo.font_size != size { logo.font_size = size; }
+    }
+}
 
 fn setup_title(mut commands: Commands, config: Res<AudioConfig>, font: Res<DisplayFont>, data: Res<GameData>) {
     commands
@@ -417,7 +444,7 @@ fn setup_title(mut commands: Commands, config: Res<AudioConfig>, font: Res<Displ
                 flex_direction: FlexDirection::Column,
                 align_items: AlignItems::Center,
                 justify_content: JustifyContent::Center,
-                row_gap: Val::Vh(1.8),
+                row_gap: Val::Vh(1.6),
                 ..default()
             },
             TitleScreen,
@@ -426,7 +453,7 @@ fn setup_title(mut commands: Commands, config: Res<AudioConfig>, font: Res<Displ
             p.spawn(Node {
                 width: Val::Percent(100.0),
                 height: Val::Vh(29.0),
-                min_height: Val::Px(136.0),
+                min_height: Val::Px(76.0),
                 max_height: Val::Px(224.0),
                 align_items: AlignItems::Center,
                 justify_content: JustifyContent::Center,
@@ -468,9 +495,11 @@ fn setup_title(mut commands: Commands, config: Res<AudioConfig>, font: Res<Displ
                 });
                 brand.spawn((
                     Text::new("PULSE"),
+                    TitleLogo,
                     font.at(DISPLAY_SIZE),
                     TextColor(INK),
                     BackgroundColor(BG_COLOR),
+                    BorderRadius::all(Val::Px(SPACE_MD)),
                     Node {
                         position_type: PositionType::Absolute,
                         bottom: Val::ZERO,
@@ -493,7 +522,7 @@ fn setup_title(mut commands: Commands, config: Res<AudioConfig>, font: Res<Displ
             }).with_children(|row| {
                 for mode in [GameMode::Classic, GameMode::Rhythm] {
                     row.spawn(Node { flex_basis: Val::ZERO, flex_grow: 1.0, min_width: Val::ZERO, ..default() })
-                        .with_children(|cell| spawn_button(cell, mode.label(), &font, false, ModeButton(mode)));
+                        .with_children(|cell| spawn_button(cell, mode.label(), &font, ButtonStyle::Mode, ModeButton(mode)));
                 }
             });
             p.spawn((
@@ -508,7 +537,7 @@ fn setup_title(mut commands: Commands, config: Res<AudioConfig>, font: Res<Displ
                 margin: UiRect::top(Val::Px(SPACE_SM)),
                 ..default()
             })
-            .with_children(|row| spawn_button(row, "START", &font, true, StartButton));
+            .with_children(|row| spawn_button(row, "START", &font, ButtonStyle::Primary, StartButton));
 
             spawn_volume_row(p, &font, config.volume);
         });
@@ -641,13 +670,15 @@ fn title_input(
 
 fn mode_button_visual(
     data: Res<GameData>,
-    mut buttons: Query<(&ModeButton, &Interaction, &mut BackgroundColor, &mut BorderColor)>,
+    mut buttons: Query<(&ModeButton, &Interaction, &mut BackgroundColor, &mut BorderColor, &mut Node)>,
     mut description: Query<&mut Text, With<ModeDescription>>,
 ) {
-    for (button, interaction, mut bg, mut border) in &mut buttons {
+    for (button, interaction, mut bg, mut border, mut node) in &mut buttons {
         let selected = button.0 == data.mode;
         bg.0 = if selected { SELECTED } else if *interaction == Interaction::Hovered { SURFACE_HOVER } else { SURFACE };
         border.0 = if selected { VIOLET } else { BORDER };
+        let underline = Val::Px(if selected { 4.0 } else { 1.0 });
+        if node.border.bottom != underline { node.border.bottom = underline; }
     }
     for mut text in &mut description {
         if text.as_str() != data.mode.description() {
@@ -924,21 +955,17 @@ fn spawn_pulses(
 fn move_pulses(
     time: Res<Time>,
     data: Res<GameData>,
-    mut commands: Commands,
-    mut pulses: Query<(Entity, &mut Pulse, &Mesh2d)>,
+    mut pulses: Query<(&mut Pulse, &Mesh2d)>,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
     let dt = time.delta_secs();
-    for (entity, mut pulse, mesh2d) in &mut pulses {
+    for (mut pulse, mesh2d) in &mut pulses {
         pulse.radius = match pulse.hit_at {
             Some(hit_at) => TARGET_RADIUS + (hit_at - (GAME_DURATION - data.time_left)) * PULSE_SPEED,
             None => pulse.radius - PULSE_SPEED * dt,
         };
         if let Some(mesh) = meshes.get_mut(mesh2d.0.id()) {
             *mesh = annulus_mesh(pulse.radius.max(0.0), 3.5);
-        }
-        if pulse.radius < TARGET_RADIUS - GOOD_WINDOW - 4.0 {
-            commands.entity(entity).despawn_recursive();
         }
     }
 }
@@ -1019,19 +1046,59 @@ fn handle_input(
 }
 
 fn miss_check(
-    mut pulses: Query<&mut Pulse>,
+    mut pulses: Query<(Entity, &mut Pulse)>,
     mut data:   ResMut<GameData>,
     mut commands: Commands,
     mut ev_sfx: EventWriter<PlaySoundEffect>,
 ) {
-    for mut pulse in &mut pulses {
+    for (entity, mut pulse) in &mut pulses {
         if !pulse.missed && pulse.radius < TARGET_RADIUS - GOOD_WINDOW {
             pulse.missed = true;
             data.combo = 0;
             ev_sfx.send(PlaySoundEffect(SoundEffect::Miss));
             spawn_judgment_text(&mut commands, "MISS", MISS_COLOR);
         }
+        // 低fpsで判定線と消去線を同時に越えた場合も、必ず判定してから消す。
+        if pulse.radius < TARGET_RADIUS - GOOD_WINDOW - 4.0 {
+            commands.entity(entity).despawn_recursive();
+        }
     }
+}
+
+#[test]
+fn slow_frames_still_break_the_combo_and_judge_every_note_once() {
+    let mut app = App::new();
+    let mut data = GameData { mode: GameMode::Rhythm, ..default() };
+    data.reset();
+    app.insert_resource(data)
+        .init_resource::<Time>()
+        .init_resource::<NextState<AppState>>()
+        .init_resource::<Assets<Mesh>>()
+        .init_resource::<Assets<ColorMaterial>>()
+        .init_resource::<ButtonInput<MouseButton>>()
+        .init_resource::<ButtonInput<KeyCode>>()
+        .init_resource::<Touches>()
+        .add_event::<PlaySoundEffect>()
+        .add_systems(Update, (tick_timer, spawn_pulses, move_pulses, handle_input, miss_check, update_judgment_texts).chain());
+
+    // 20fpsで冒頭の1音だけを打つ。2音目は半径38から27まで1フレームで進む。
+    let mut misses = 0;
+    for frame in 1..=600 {
+        let world = app.world_mut();
+        world.resource_mut::<Time>().advance_by(std::time::Duration::from_millis(50));
+        let mut keys = world.resource_mut::<ButtonInput<KeyCode>>();
+        keys.clear();
+        if frame == 24 { keys.press(KeyCode::Space); }
+        app.update();
+        misses += app.world_mut().resource_mut::<Events<PlaySoundEffect>>()
+            .drain().filter(|event| matches!(event.0, SoundEffect::Miss)).count();
+        let world = app.world_mut();
+        assert!(world.query::<&JudgmentText>().iter(world).count() <= 1);
+        if frame == 24 { assert_eq!(app.world().resource::<GameData>().combo, 1); }
+        if frame == 43 { assert_eq!(app.world().resource::<GameData>().combo, 0); }
+    }
+    assert_eq!(app.world().resource::<GameData>().score, 100);
+    assert_eq!(misses, 43);
 }
 
 fn animate_combo_display(
@@ -1181,7 +1248,15 @@ fn update_judgment_texts(
     mut commands: Commands,
     mut q: Query<(Entity, &mut JudgmentText, &mut Transform, &mut TextColor, &Text2d)>,
 ) {
+    // 連打の間隔は判定表示の寿命より短い。直近の判定だけを残して重なりを防ぐ。
+    let latest = q.iter()
+        .max_by(|a, b| a.1.timer.total_cmp(&b.1.timer))
+        .map(|item| item.0);
     for (entity, mut jt, mut transform, mut color, text) in &mut q {
+        if Some(entity) != latest {
+            commands.entity(entity).despawn_recursive();
+            continue;
+        }
         let is_perfect = text.0 == "PERFECT";
         let rise_speed = if is_perfect { 82.0 } else { 60.0 };
         let growth = if is_perfect { 1.0 / 6.0 } else { 0.1 };
@@ -1207,7 +1282,7 @@ fn setup_game_over(mut commands: Commands, data: Res<GameData>, font: Res<Displa
                 flex_direction: FlexDirection::Column,
                 align_items: AlignItems::Center,
                 justify_content: JustifyContent::SpaceEvenly,
-                row_gap: Val::Px(SPACE_SM),
+                row_gap: Val::Vh(1.0),
                 ..default()
             },
             GameOverScreen,
@@ -1222,8 +1297,9 @@ fn setup_game_over(mut commands: Commands, data: Res<GameData>, font: Res<Displa
             };
             p.spawn((
                 Node {
-                    height: Val::Vh(27.0),
-                    min_height: Val::Px(148.0),
+                    height: Val::Vh(28.0),
+                    min_width: Val::Px(156.0),
+                    min_height: Val::Px(80.0),
                     max_height: Val::Px(208.0),
                     aspect_ratio: Some(1.0),
                     align_items: AlignItems::Center,
@@ -1272,7 +1348,7 @@ fn setup_game_over(mut commands: Commands, data: Res<GameData>, font: Res<Displa
             });
 
             p.spawn(Node {
-                width: Val::Percent(82.0),
+                width: Val::Percent(88.0),
                 max_width: Val::Px(340.0),
                 flex_direction: FlexDirection::Column,
                 row_gap: Val::Px(SPACE_SM),
@@ -1280,11 +1356,16 @@ fn setup_game_over(mut commands: Commands, data: Res<GameData>, font: Res<Displa
                 ..default()
             })
             .with_children(|row| {
-                spawn_button(row, "RETRY", &font, true, RetryButton);
-                spawn_button(row, "CHANGE MODE", &font, false, MenuButton);
-
-                #[cfg(target_arch = "wasm32")]
-                spawn_button(row, "SHARE ON X", &font, false, ShareButton);
+                spawn_button(row, "RETRY", &font, ButtonStyle::Primary, RetryButton);
+                row.spawn(Node {
+                    width: Val::Percent(100.0),
+                    column_gap: Val::Px(SPACE_SM),
+                    ..default()
+                }).with_children(|actions| {
+                    spawn_button(actions, "CHANGE MODE", &font, ButtonStyle::Secondary, MenuButton);
+                    #[cfg(target_arch = "wasm32")]
+                    spawn_button(actions, "SHARE ON X", &font, ButtonStyle::Secondary, ShareButton);
+                });
             });
 
             p.spawn((
